@@ -1,14 +1,7 @@
 __pycache__*
-training/runs/*
-training/config/*
-packs/heroes/*.yaml
-packs/heroes/scripts/*.py
-packs/heroes/models/*.txt
-packs/heroes/models/*.glb
-packs/heroes/models/props/*
-packs/heroes/models/baked/*
-packs/maps/*
-packs/rulesets/*
-packs/sounds/*
-builds/*
-!builds/default.yaml
+
+config/*
+data/*
+
+# Preserve deafaults and examples
+!config/builds/default.yaml
