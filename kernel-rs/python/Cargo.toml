@@ -1,0 +1,18 @@
+[package]
+name = "hskernel"
+version = "0.1.0"
+edition = "2021"
+description = "Python bindings for the hero shooter's Rust kernel."
+
+[lib]
+name = "hskernel"
+crate-type = ["cdylib"]
+
+[dependencies]
+heroshooter-kernel = { path = ".." }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

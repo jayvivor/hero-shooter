@@ -1,0 +1,25 @@
+[package]
+name = "heroshooter-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "The hero shooter kernel, standard library and pack loader, ported from the Python prototype."
+
+[lib]
+name = "heroshooter"
+path = "src/lib.rs"
+
+[[bin]]
+name = "heroshooter-kernel"
+path = "src/main.rs"
+
+[dependencies]
+serde_yaml = "0.9"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = "fat"
+codegen-units = 1

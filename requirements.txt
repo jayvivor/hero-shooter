@@ -1,0 +1,6 @@
+pyyaml>=6            # all the kernel needs; enough to play in the Godot view
+
+# For the pygame debug view, and for preparing models and sounds:
+pygame-ce>=2.4
+numpy>=1.24
+# fast-simplification  # only needed to re-bake models for the pygame view

@@ -1,0 +1,13 @@
+godot
+replays
+tests
+**/__pycache__
+**/*.pyc
+# art and sound: views need these, the kernel does not
+**/*.glb
+**/*.gltf
+**/*.bin
+**/*.png
+**/*.npz
+**/*.ogg
+**/*.wav

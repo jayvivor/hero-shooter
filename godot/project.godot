@@ -1,0 +1,31 @@
+; Engine configuration file for the Godot view of the hero shooter prototype.
+; Open this folder in Godot 4.7 or newer and press Play (F5).
+
+config_version=5
+
+[application]
+
+config/name="Hero Shooter (Godot view)"
+config/description="Draws the game the Python kernel runs. It holds no game rules."
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+run/max_fps=120
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[physics]
+
+3d/physics_engine="Dummy"
+2d/physics_engine="Dummy"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=1
+lights_and_shadows/directional_shadow/size=2048

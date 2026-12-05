@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hskernel"
+version = "0.1.0"
+description = "Python bindings for the hero shooter's Rust kernel."
+requires-python = ">=3.10"
+
+[tool.maturin]
+module-name = "hskernel"

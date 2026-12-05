@@ -1,0 +1,49 @@
+# A multiplayer test bed: the game server and three scripted players, each in
+# its own container on its own network address. They reach the server by name
+# across Docker's network, the way players on different machines would.
+#
+#   docker compose up --build
+#
+# Then join from the Godot view on this computer: open the project, press Play,
+# and Join  127.0.0.1:47600  (or run: python -m heroshooter godot --join 127.0.0.1:47600).
+# You will see Ada, Ben and Cy in the lobby. Pick a hero and press Ready.
+#
+# Settings, as environment variables:
+#   MIN_PLAYERS   how many players must pick a hero before a round can start
+#                 (default 4: the three robots and you; use 3 to let them
+#                 start without you, then join or watch part-way through)
+#   LAG_MS        hold every message back to imitate a slow connection; this
+#                 is the round trip, so 100 feels like a 100 ms ping (default 0)
+#   PORT          the port on this computer (default 47600)
+#   BUILD         which build to play: default (team deathmatch), ctf or koth
+#
+#   LAG_MS=120 docker compose up --build
+#   BUILD=ctf docker compose up --build
+#
+# Rounds are saved as replays in ./replays, the same as when playing locally.
+
+services:
+  server:
+    build: .
+    command: >
+      python -m heroshooter serve --lobby --open --build builds/${BUILD:-default}.yaml
+      --min-players ${MIN_PLAYERS:-4} --lag ${LAG_MS:-0}
+    ports:
+      - "${PORT:-47600}:47600"
+    volumes:
+      - ./replays:/game/replays
+
+  ada:
+    build: .
+    command: python -m heroshooter client --join server:47600 --name Ada --hero cinder
+    depends_on: [server]
+
+  ben:
+    build: .
+    command: python -m heroshooter client --join server:47600 --name Ben --hero ram
+    depends_on: [server]
+
+  cy:
+    build: .
+    command: python -m heroshooter client --join server:47600 --name Cy --hero marrow
+    depends_on: [server]
