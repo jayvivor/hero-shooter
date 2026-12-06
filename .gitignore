@@ -1,7 +1,10 @@
 __pycache__*
+*.env
 
 config/*
 data/*
+infra/*.tfvars
+infra/**/backend.tf
 
 # Preserve deafaults and examples
-!config/builds/default.yaml
+!config/sample/*
