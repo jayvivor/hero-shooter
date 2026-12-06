@@ -1,0 +1,106 @@
+# Shooterman: poke DPS. Chips from long range and backs out of fights.
+schema: hero/1
+id: shooterman
+name: Shooterman
+role: dps
+tags: [poke]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 200}
+  ammo: {max: 8}
+  ult_charge: {max: 1600, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 80
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: shooterman.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  long_shot:
+    name: Long Shot
+    slot: primary
+    trigger: hold
+    sound: shot_heavy
+    cost: {ammo: 1}
+    cooldown: 0.6
+    animation: Fire
+    do:
+      - ray:
+          range: 80            # no falloff: full damage at any distance
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 45, tags: [bullet]}
+
+  lob_shot:
+    name: Lob Shot
+    slot: ability_1
+    trigger: press
+    cooldown: 7
+    animation: Lob
+    do:
+      - deploy: {entity: lob_shell, at: muzzle}
+
+  back_step:
+    name: Back Step
+    slot: ability_2
+    trigger: press
+    cooldown: 6
+    do:
+      - self:
+          - move: {kind: push, direction: back, speed: 12, lift: 3}
+
+  open_season:
+    name: Open Season
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1600}
+    do:
+      - self:
+          - status: {status: damage_boost, duration: 8, strength: 0.5}
+          - resource: {resource: ammo, delta: +8}
+          - perception: {reveal: enemies, audience: team, duration: 8}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.4
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +8}
+
+entities:
+  lob_shell:
+    motion: ballistic
+    speed: 22
+    gravity_scale: 1
+    on_contact: destroy
+    lifetime: 4
+    body_shape: {shape: sphere, radius: 0.15}
+    on_end:
+      - burst:
+          radius: 3
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 60, tags: [explosive]}
+            - move: {kind: push, direction: away, speed: 6, lift: 2}

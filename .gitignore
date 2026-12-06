@@ -1,14 +1,12 @@
 __pycache__*
-training/runs/*
-training/config/*
-packs/heroes/*.yaml
-packs/heroes/scripts/*.py
-packs/heroes/models/*.txt
-packs/heroes/models/*.glb
-packs/heroes/models/props/*
-packs/heroes/models/baked/*
-packs/maps/*
-packs/rulesets/*
-packs/sounds/*
-builds/*
-!builds/default.yaml
+*.env
+
+config/*
+data/*
+infra/*.tfvars
+infra/**/backend.tf
+
+# Preserve defaults and examples. The folder has to be let back in before its
+# files can be: git does not look inside a folder it is ignoring.
+!config/sample/
+!config/sample/**

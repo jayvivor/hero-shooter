@@ -7,7 +7,7 @@ It is the same as `python -m heroshooter serve`, but works from any folder.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from heroshooter.__main__ import main  # noqa: E402
 

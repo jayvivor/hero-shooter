@@ -1,0 +1,139 @@
+# Garden Guardian: party healer. Heals everyone who stays grouped up.
+schema: hero/1
+id: garden_guardian
+name: Garden Guardian
+role: healer
+tags: [party]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 225}
+  ammo: {max: 10}
+  ult_charge: {max: 1800, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 75
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: garden_guardian.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  thorn_shot:
+    name: Thorn Shot
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.5
+    animation: Fire
+    do:
+      - deploy: {entity: thorn, at: muzzle}
+
+  canopy:
+    name: Canopy
+    slot: passive
+    trigger: {every: 1.0}      # a small heal to nearby allies, once a second
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: +12}
+
+  sprinkler:
+    name: Plant Sprinkler
+    slot: ability_1
+    trigger: press
+    cooldown: 12
+    do:
+      - deploy: {entity: sprinkler, at: ground_at_aim, range: 10}
+
+  overgrowth:
+    name: Overgrowth
+    slot: ability_2
+    trigger: press
+    cooldown: 14
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [enemies]
+          on_hit:
+            - status: {status: rooted, duration: 1.5}
+
+  full_bloom:
+    name: Full Bloom
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1800}
+    do:
+      - deploy: {entity: full_bloom, at: self}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.5
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +10}
+
+entities:
+  thorn:
+    motion: ballistic
+    speed: 45
+    gravity_scale: 0.3
+    on_contact: destroy
+    lifetime: 2
+    body_shape: {shape: sphere, radius: 0.1}
+    attack_shape: {shape: sphere, radius: 0.25}
+    affects: [enemies]
+    after_hit: destroy
+    on_hit:
+      - damage: {amount: 30}
+
+  sprinkler:
+    motion: static
+    lifetime: 15
+    limit: 1                       # placing a new one removes the old one
+    resources:
+      health: {max: 100}           # enemies can destroy it
+    hit_shapes:
+      core: {shape: box, size: [0.5, 1.0, 0.5], at: [0, 0.5, 0]}
+    hittable_by: [enemies]
+    sensor: {shape: sphere, radius: 6}
+    while_inside:
+      every: 0.5
+      affects: [allies]
+      effects:
+        - resource: {resource: health, delta: +15}
+
+  full_bloom:
+    motion: scripted
+    attached_to: owner
+    lifetime: 8
+    sensor: {shape: sphere, radius: 12}
+    while_inside:
+      every: 0.5
+      affects: [allies, self]
+      effects:
+        - resource: {resource: health, delta: +50}
+        - status: {status: damage_resist, duration: 1, strength: 0.25}

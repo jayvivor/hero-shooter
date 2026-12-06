@@ -1,0 +1,118 @@
+# Mr. Wright: displacement DPS. Puts enemies where they don't want to be.
+schema: hero/1
+id: mr_wright
+name: Mr. Wright
+role: dps
+tags: [displacement]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 225}
+  ammo: {max: 6}
+  ult_charge: {max: 1700, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 80
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: mr_wright.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  proper_pistol:
+    name: Proper Pistol
+    slot: primary
+    trigger: hold
+    sound: pistol
+    cost: {ammo: 1}
+    cooldown: 0.4
+    animation: Fire
+    do:
+      - ray:
+          range: 40
+          falloff: {start: 20, end: 40, min: 0.5}
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 35, tags: [bullet]}
+
+  come_here:
+    name: Come Here
+    slot: ability_1
+    trigger: press
+    cooldown: 8
+    animation: Hook
+    do:
+      - deploy: {entity: cane_hook, at: muzzle}
+
+  off_you_go:
+    name: Off You Go
+    slot: ability_2
+    trigger: press
+    cooldown: 7
+    animation: Shove
+    do:
+      - swing:
+          shape: {shape: sphere, radius: 3}
+          at: [0, 1.2, 2]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 25, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 16, lift: 5}
+
+  wright_place:
+    name: Everything In Its Wright Place
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1700}
+    do:
+      - burst:
+          radius: 8
+          at: aim_point
+          range: 25
+          affects: [enemies]
+          on_hit:
+            - move: {kind: pull, toward: centre, speed: 20}
+            - status: {status: stunned, duration: 0.8}
+            - damage: {amount: 40}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.3
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +6}
+
+entities:
+  cane_hook:
+    motion: ballistic
+    speed: 30
+    gravity_scale: 0
+    on_contact: destroy
+    lifetime: 0.7
+    body_shape: {shape: sphere, radius: 0.2}
+    attack_shape: {shape: sphere, radius: 0.4}
+    affects: [enemies]
+    after_hit: destroy
+    on_hit:
+      - damage: {amount: 20}
+      - move: {kind: pull, toward: owner, speed: 25, stop_distance: 2}

@@ -5,7 +5,7 @@
 #   docker compose up --build
 #
 # Then join from the Godot view on this computer: open the project, press Play,
-# and Join  127.0.0.1:47600  (or run: python -m heroshooter godot --join 127.0.0.1:47600).
+# and Join  127.0.0.1:47600  (or, in src, run: python -m heroshooter godot --join 127.0.0.1:47600).
 # You will see Ada, Ben and Cy in the lobby. Pick a hero and press Ready.
 #
 # Settings, as environment variables:
@@ -20,30 +20,34 @@
 #   LAG_MS=120 docker compose up --build
 #   BUILD=ctf docker compose up --build
 #
-# Rounds are saved as replays in ./replays, the same as when playing locally.
+# Rounds are saved as replays in ./data/replays, the same as when playing locally.
+
+x-game: &game
+  context: .
+  dockerfile: server.Dockerfile
 
 services:
   server:
-    build: .
+    build: *game
     command: >
-      python -m heroshooter serve --lobby --open --build builds/${BUILD:-default}.yaml
+      python -m heroshooter serve --lobby --open --build config/builds/${BUILD:-default}.yaml
       --min-players ${MIN_PLAYERS:-4} --lag ${LAG_MS:-0}
     ports:
       - "${PORT:-47600}:47600"
     volumes:
-      - ./replays:/game/replays
+      - ./data/replays:/game/data/replays
 
   ada:
-    build: .
+    build: *game
     command: python -m heroshooter client --join server:47600 --name Ada --hero cinder
     depends_on: [server]
 
   ben:
-    build: .
+    build: *game
     command: python -m heroshooter client --join server:47600 --name Ben --hero ram
     depends_on: [server]
 
   cy:
-    build: .
+    build: *game
     command: python -m heroshooter client --join server:47600 --name Cy --hero marrow
     depends_on: [server]

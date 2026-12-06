@@ -1,0 +1,115 @@
+# Ram: displacement tank. A red knight with a greatsword who throws enemies out of the fight.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0). Kit adapted from bouncer.yaml.
+schema: hero/1
+id: ram
+name: Ram
+role: tank
+tags: [displacement]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 525}
+  ult_charge: {max: 1900, start: 0}
+
+body:
+  shape: capsule
+  height: 2.5
+  radius: 0.67
+  eye_height: 1.9          # the model's eye level
+  mass: 220
+
+# Sized to the model: these characters have big heads and short bodies.
+# A standard hero stands at the model's own size (about 2.2 m); tanks are larger, Tagalong smaller.
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.44, at: [0, 0.74, 0]}
+  head: {shape: sphere, radius: 0.54, at: [0, 1.9, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.0
+  jump_height: 0.9
+  air_control: 0.2
+
+model:
+  file: models/Knight.glb
+  parts: [2H_Sword]        # optional pieces of that file to show
+  tint:                      # recolour by hue
+    - {hue: 201, to: 0, width: 25, min_saturation: 0.05, saturation: 5.0, value: 0.85}   # grey armour to dark red
+  animations: {idle: 2H_Melee_Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [first_person, third_person, top_down]
+
+abilities:
+  heavy_swing:
+    name: Heavy Swing
+    slot: primary
+    trigger: hold
+    sound: swing_heavy
+    animation: 2H_Melee_Attack_Slice
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.95, 1.46, 2.93]}
+          at: [0, 1.46, 1.46]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 4}
+
+  send_off:
+    name: Send Off
+    slot: ability_1
+    trigger: press
+    sound: slam
+    animation: 2H_Melee_Attack_Chop
+    cooldown: 8
+    do:
+      - swing:
+          shape: {shape: sphere, radius: 1.5}
+          at: [0, 1.46, 2.2]
+          active: 0.2
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 30, tags: [melee]}
+            # thrown the way Bouncer is looking, not straight away from him
+            - move: {kind: push, direction: aim, speed: 22, lift: 6}
+
+  barricade:
+    name: Barricade
+    slot: ability_2
+    trigger: press
+    animation: Interact
+    cooldown: 14
+    do:
+      - deploy: {entity: barricade, at: ground_at_aim, range: 8}
+
+  shockwave:
+    name: Shockwave
+    slot: ultimate
+    trigger: press
+    look: dust
+    animation: 2H_Melee_Attack_Spin
+    cost: {ult_charge: 1900}
+    do:
+      - burst:
+          radius: 9
+          at: self
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 60}
+            - move: {kind: push, direction: away, speed: 24, lift: 8}
+            - status: {status: slowed, duration: 3, strength: 0.4}
+
+entities:
+  barricade:
+    model:                      # two barrier sections
+      - {file: models/props/dungeon_barrier.glb, fit: [4, 1.4, 0.5], at: [-2, 0, 0]}
+      - {file: models/props/dungeon_barrier.glb, fit: [4, 1.4, 0.5], at: [2, 0, 0]}
+    motion: static
+    solid: true
+    solid_to: [enemies]            # allies walk through, enemies cannot
+    lifetime: 5
+    limit: 1
+    body_shape: {shape: box, size: [8, 1.4, 0.3]}

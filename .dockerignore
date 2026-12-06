@@ -1,6 +1,11 @@
-godot
-replays
-tests
+# not needed by either image, and data/ can be very large
+.git
+data
+infra
+src/godot
+src/tests
+**/target
+**/.terraform
 **/__pycache__
 **/*.pyc
 # art and sound: views need these, the kernel does not

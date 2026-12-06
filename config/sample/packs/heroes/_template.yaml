@@ -1,0 +1,237 @@
+# HERO FILE TEMPLATE AND REFERENCE
+# Copy this file, rename it, and edit. Every key is explained here once;
+# the hero files themselves carry only light comments.
+#
+# Principle: a hero REQUESTS, the ruleset DECIDES. This file says what the
+# hero tries to do. The ruleset says what damage, resources and statuses
+# actually mean. Numbers are tuned for one ruleset (see tuned_for) and a
+# build can override any of them without editing this file.
+#
+# Units: metres, seconds. Positions are [x, y, z] measured from the centre
+# of the hero's feet: x = right, y = up, z = forward.
+#
+# PROVISIONAL: slot names, trigger names, status names and animation slots
+# are placeholders until the shared vocabulary and event list are settled.
+
+schema: hero/1            # format version of this file
+id: example_hero          # unique, lowercase, no spaces
+name: Example Hero        # display name
+role: dps                 # dps | healer | tank (a tag the ruleset may use)
+tags: [poke]              # free labels: archetype, anything a ruleset filters on
+
+tuned_for:
+  ruleset: standard          # the ruleset these numbers were balanced against
+  health_range: [150, 600]   # typical hero health there, so others can rescale
+
+# ---------------------------------------------------------------- RESOURCES
+# Values for pools the ruleset defines. The hero never changes these
+# directly; abilities request changes as effects.
+# A hero-only pool (one the ruleset does not define) must say `custom: true`.
+# It then works in any ruleset as a plain number between zero and its max.
+# Without the flag, an unknown name is reported as a likely typo.
+resources:
+  health: {max: 200}
+  ammo: {max: 10}
+  ult_charge: {max: 1600, start: 0}   # how much charge the ultimate costs
+  # rage: {max: 100, start: 0, custom: true}
+  # optional keys per resource: start, regen (per second), regen_delay
+
+# --------------------------------------------------------------------- BODY
+# The shape that moves through the world and bumps into walls. Always upright.
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65        # camera position and where shots start
+  mass: 80                # heavier heroes are pushed less
+
+# --------------------------------------------------------------- HIT SHAPES
+# Invisible shapes that RECEIVE hits. Shapes: sphere, capsule, box.
+# Abilities and scripts can enable, disable or move these at runtime.
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+# ----------------------------------------------------------------- MOVEMENT
+# Numbers read by the default walker. Walking, jumping and crouching are
+# default abilities supplied by the ruleset; list one under abilities only
+# to replace it.
+movement:
+  walk_speed: 5.5         # metres per second
+  jump_height: 1.1
+  air_control: 0.3        # 0 = none, 1 = full steering in the air
+
+# ------------------------------------------------------------- PRESENTATION
+# The model is only for looks. The kernel never reads it; hits are decided by
+# the hit shapes above. A hero with no model file is drawn from its hit shapes.
+#   file        a glTF file (.glb or .gltf), relative to this folder
+#   parts       rigid pieces inside that file to show: hats, capes, weapons.
+#               The skinned body is always shown.
+#   attach      separate models held at a joint: {file, to: joint name}
+#   tint        recolour by hue: {hue: 205, to: 120, width: 30} turns colours
+#               within 30 degrees of hue 205 (blue) to hue 120 (green).
+#               Optional: saturation and value (multipliers), min_saturation.
+#   animations  shared slot: clip name inside the file
+# An ability's `animation:` is also a clip name inside the file.
+# After changing this block run:  python -m heroshooter bake
+model:
+  file: models/example_hero.glb
+  parts: []
+  animations:
+    idle: Idle
+    run: Running_A
+    jump: Jump_Idle
+    defeat: Death_A
+cameras: [first_person, third_person, top_down]
+
+# ---------------------------------------------------------------- ABILITIES
+# Everything the hero can do. Each ability has:
+#   name       display name
+#   slot       primary | secondary | ability_1 | ability_2 | ultimate |
+#              reload | passive
+#   trigger    press    once per press of the button
+#              hold     again and again while the button is held, every
+#                       `cooldown` seconds (guns, swings, beams)
+#              release  when the button is let go
+#              {every: seconds}                  (passive, on a timer)
+#              {event: name, where: {...}}       (passive, on an event)
+#   cost       resources requested when used, e.g. {ammo: 1}
+#   cooldown   seconds before it can be used again (with hold: fire interval)
+#   cast_time  seconds of wind-up before `do` starts          (optional)
+#   animation  clip to play                                   (optional)
+#   sound      a name from packs/sounds/sounds.yaml           (optional; without
+#              one the view guesses from what the ability does)
+#   look       how its shots, bursts and deployables are drawn: fire | frost |
+#              heal | dark | dust | gold                      (optional; without
+#              one they are plain lines and rings)
+#   do         list of steps, run in order
+#
+# STEPS (what goes in `do`):
+#   ray     instant line from the eye. range, radius (thickness), count and
+#           spread (degrees) for pellets, pierce, falloff {start, end, min}
+#   swing   a hit shape in front of the hero for `active` seconds
+#   burst   a one-tick sphere. radius, at: self | aim_point | ground_at_aim
+#   deploy  create an entity from `entities` below. at: muzzle | self |
+#           aim_point | ground_at_aim | target | here (where an entity
+#           ended), plus range. while_held: true = exists only while the
+#           button is held
+#   self    effects applied to this hero
+#   wait    pause for N seconds;  wait_for: landed
+#   script  call a Python function when YAML is not enough
+#
+# ray, swing and burst take `affects: [enemies]` (or allies, self, all) and
+# `on_hit:` a list of effects. To treat sides differently use
+# `on_hit_ally:` and `on_hit_enemy:`.
+#
+# EFFECTS (what goes in `on_hit` or `self`). The seven pinned types:
+#   damage:     {amount, tags}
+#   resource:   {resource, delta}              heal = health with a + delta
+#   move:       push: {kind: push, direction: aim | away | back | up,
+#                      speed, lift}
+#               pull: {kind: pull, toward: owner | centre | target, speed,
+#                      stop_distance}
+#               teleport: {kind: teleport, ...}
+#   status:     {status, duration, strength}   or {status, remove: true}
+#   deploy:     {entity, at}
+#   perception: {reveal | hide, audience, duration}
+#   kit:        {grant | remove | transform}
+#   custom:     {name, ...}                    ignored by packs that don't know it
+# Any effect may add `to: self` (default is the thing that was hit).
+#
+# STATUSES this file assumes the ruleset provides: slowed, hasted, stunned,
+# rooted, burning, regenerating, damage_boost, damage_resist, invulnerable,
+# unstoppable (ignores move effects).
+abilities:
+  basic_shot:
+    name: Basic Shot
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.5
+    animation: Fire
+    do:
+      - ray:
+          range: 40
+          falloff: {start: 20, end: 40, min: 0.5}   # damage scale by distance
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 30, tags: [bullet]}
+
+  grenade:
+    name: Grenade
+    slot: ability_1
+    trigger: press
+    cooldown: 8
+    do:
+      - deploy: {entity: grenade, at: muzzle}
+
+  overdrive:
+    name: Overdrive
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1600}     # spends the whole pool
+    do:
+      - self:
+          - status: {status: damage_boost, duration: 8, strength: 0.5}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.5
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +10}
+
+# ----------------------------------------------------------------- ENTITIES
+# Things this hero creates: projectiles, zones, barriers, walls. Each is an
+# ordinary entity, so any entity property can be set. Common keys:
+#   motion         static | scripted | ballistic
+#   speed          launch speed along the aim (ballistic)
+#   gravity_scale  0 = flies straight, 1 = normal arc
+#   bounce         0 to 1
+#   lifetime       seconds until it removes itself
+#   on_contact     what touching the world does: destroy | stop | bounce | stick
+#   body_shape     shape used against the world
+#   attack_shape   shape that DEALS hits, with affects / on_hit / after_hit
+#   sensor         shape that notices who is inside, with on_enter / while_inside
+#   on_tick        {every, effects} for timed effects (use `to: attached`)
+#   on_end         steps run where it is when destroyed or expired
+#   attached_to    owner | target, with offset
+#   solid          true to block movement;  solid_to: [enemies] to filter
+#   resources      e.g. {health: {max: 300}} to make it destructible
+#   hit_shapes     required if it can be damaged;  hittable_by: [enemies]
+#   absorbs_into   name of an owner resource that takes this entity's damage
+#   limit          how many of these one hero may have at once
+#   model          what to draw in place of the plain shape        (optional)
+#                    {file: models/props/keg.glb, height: 1.2}
+#                  or a list of them. Each piece takes:
+#                    file    glTF file, from this heroes folder
+#                    part    one named piece of that file (a shield in a hero's model)
+#                    height  size it to this height, keeping its proportions
+#                    fit     or stretch it to exactly [width, height, depth]
+#                    at      where its base goes, from the entity's origin
+#                    yaw     degrees turned
+#                    ghost   true = see-through, glowing in the team colour
+#                    spin    degrees a second it tumbles (for thrown things)
+#   look           fire | frost | heal | dark | dust | gold: fills a zone with
+#                  particles, or trails behind a projectile        (optional;
+#                  defaults to the look of the ability that made it)
+#   sound          a name from packs/sounds/sounds.yaml, played when it appears
+#                  (optional; placed things default to `deploy`)
+entities:
+  grenade:
+    motion: ballistic
+    speed: 20
+    gravity_scale: 1
+    bounce: 0.4
+    on_contact: bounce
+    lifetime: 2.5
+    body_shape: {shape: sphere, radius: 0.12}
+    on_end:
+      - burst:
+          radius: 4
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 80, tags: [explosive]}
+            - move: {kind: push, direction: away, speed: 8, lift: 3}

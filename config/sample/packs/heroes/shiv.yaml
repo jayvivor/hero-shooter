@@ -1,0 +1,125 @@
+# Shiv: melee DPS. A hooded knife-fighter who closes the gap and wins up close.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0). Kit adapted from the_glove.yaml.
+schema: hero/1
+id: shiv
+name: Shiv
+role: dps
+tags: [melee]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 250}
+  ult_charge: {max: 1500, start: 0}
+
+body:
+  shape: capsule
+  height: 2.2
+  radius: 0.49
+  eye_height: 1.68          # the model's eye level
+  mass: 90
+
+# Sized to the model: these characters have big heads and short bodies.
+# A standard hero stands at the model's own size (about 2.2 m); tanks are larger, Tagalong smaller.
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.48, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.52, at: [0, 1.68, 0], tags: [critical]}
+
+movement:
+  walk_speed: 6.0
+  jump_height: 1.2
+  air_control: 0.3
+
+model:
+  file: models/Rogue_Hooded.glb
+  parts: [Knife, Knife_Offhand, Rogue_Cape]        # optional pieces of that file to show
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [first_person, third_person, top_down]
+
+abilities:
+  slash:
+    name: Slash
+    slot: primary
+    trigger: hold
+    sound: swing_light
+    animation: Dualwield_Melee_Attack_Slice
+    cooldown: 0.45
+    do:
+      - swing:
+          shape: {shape: box, size: [1.46, 1.22, 2.68]}
+          at: [0, 1.46, 1.34]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  backstab:
+    name: Backstab
+    slot: secondary
+    trigger: press
+    sound: swing_heavy
+    animation: Dualwield_Melee_Attack_Stab
+    cast_time: 0.5
+    cooldown: 5
+    do:
+      - swing:
+          shape: {shape: box, size: [1.71, 1.46, 2.93]}
+          at: [0, 1.46, 1.46]
+          active: 0.2
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 90, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 10, lift: 2}
+
+  pounce:
+    name: Pounce
+    slot: ability_1
+    trigger: press
+    sound: dash
+    animation: Dodge_Forward
+    cooldown: 6
+    do:
+      - self:
+          - move: {kind: push, direction: aim, speed: 18}
+      - swing:
+          shape: {shape: box, size: [1.71, 1.71, 1.95]}
+          at: [0, 1.34, 0.98]
+          active: 0.4
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [melee]}
+
+  evade:
+    name: Evade
+    slot: ability_2
+    trigger: press
+    sound: dash
+    animation: Block
+    cooldown: 9
+    do:
+      - self:
+          - status: {status: damage_resist, duration: 2, strength: 0.5}
+
+  blade_dance:
+    name: Blade Dance
+    slot: ultimate
+    trigger: press
+    animation: Cheer
+    cost: {ult_charge: 1500}
+    do:
+      - self:
+          - status: {status: damage_boost, duration: 8, strength: 0.4}
+          - status: {status: hasted, duration: 8, strength: 0.3}
+          - resource: {resource: health, delta: +100}
+
+  thrill:
+    name: Thrill of the Kill
+    slot: passive
+    trigger: {event: defeated, where: {instigator: self}}
+    do:
+      - self:
+          - resource: {resource: health, delta: +50}
+
+entities: {}

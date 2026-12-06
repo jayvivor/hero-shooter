@@ -1,0 +1,86 @@
+# Settings for evolve.py: a ranked ladder of agents that learn only by evolution.
+#
+#   python training/evolve.py training/evolve.yaml          run (or carry on a run)
+#   python training/evolve.py training/evolve.yaml --plan   show how big this is, then stop
+#
+# Paths are relative to this file.
+
+run:
+  folder: runs/sample             # weights, progress and results are kept here; running again carries on from it
+  # One build per game mode. Every match is played on one of them: the modes
+  # get equal numbers of matches, dealt out at random. All of them must list
+  # the same heroes; those are the roster agents draft from.
+  builds:
+    - ../builds/default.yaml      # team deathmatch
+    - ../builds/ctf.yaml          # capture the flag
+    - ../builds/koth.yaml         # king of the hill
+  seed: 1
+  workers: 0                      # matches played at once; 0 = one per CPU core
+  generations: 200
+
+population:
+  agents_per_variant: 20          # your full design is 100
+  profiles:                       # which kinds of player are on the ladder
+    one_trick: true               # one per hero; always stubborn
+    flex_role: true               # one per role, stubborn and flexible
+    main_and_backups: true        # one per main and choice of backups, stubborn and flexible
+    ultraflex: true               # one; always flexible
+  # Main and Backups has 576 combinations with 12 heroes, each as stubborn and
+  # flexible. A number here uses that many combinations, picked at random;
+  # null uses every one (your full design).
+  main_and_backups_sample: 24
+  main_and_backups_fraction: 1
+
+draft:
+  team_size: 6
+  role_slots: null                # how many of each role a team wants, e.g. {tank: 2, dps: 2, healer: 2}; null = split evenly
+
+ladder:
+  matchmaking: random             # random, or rating (lobbies of similarly rated agents)
+  rating_spread: 50               # for rating matchmaking: how loosely "similar" is read
+  rating_start: 1000
+  rating_change: 10               # a win adds this and a loss takes it away, whoever the teammates were
+  matches_per_agent: 30           # per generation
+
+evolution:
+  survivors: 0.25                 # share of each variant that is kept; the rest are replaced by nudged copies of them
+  mutation: 0.02                  # size of the random nudge given to every number in a copy
+  select_by: record               # record (wins minus losses this generation) or rating
+  child_rating: parent            # a copy starts at its parent's rating (parent) or at rating_start (start)
+
+match:
+  decide_every: 6                 # ticks between an agent's decisions; 6 = ten a second
+  max_seconds: null               # stop a match after this much play and give it to the side ahead; null = the ruleset's own limit
+
+network:
+  encoder: 64                     # width of the layer that reads the senses
+  memory: 64                      # numbers an agent carries from one decision to the next
+  hero_vector: 4                  # numbers an agent uses to tell heroes apart
+  thing_vector: 4                 # numbers an agent uses to tell kinds of deployable apart
+  thing_kinds: 16
+  initial_scale: 1.0
+
+senses:
+  view_degrees: 103               # width of what is "on screen"
+  view_degrees_vertical: 70
+  wall_rays: 7                    # distances to walls, spread across the view
+  wall_distance: 30
+  thing_slots: 4                  # nearest deployables on screen; 0 = none
+  own_pools: 2                    # pools only the agent's hero has, such as a barrier; 0 = not sensed
+  own_position: false             # where the agent is on the map
+  kill_feed: true                 # how many on each side are alive
+  hit_direction: true             # which way damage just came from
+  hearing: true                   # rough direction of the nearest off-screen ability or shot
+  hearing_distance: 25
+  turn_speed: 6.0                 # fastest an agent can turn, radians a second
+
+checkins:                         # each generation, for the best and the worst agent on the whole ladder
+  freeze: true                    # keep a copy of their weights in the run's "frozen" folder
+  replays: true                   # save one of their matches (a win for the best, a loss for the worst) in "replays"
+
+reports:
+  # One line per hero per match goes in the run's "seats" folder: all of them,
+  # a sample (sample_share of matches), or none. The summary tables are always
+  # written. At the full design "all" is about 3.5 million lines a generation.
+  detail: all
+  sample_share: 0.05

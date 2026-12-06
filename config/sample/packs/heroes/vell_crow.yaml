@@ -1,0 +1,112 @@
+# Vell Crow: pocket healer. Sticks to one ally and keeps them alive.
+schema: hero/1
+id: vell_crow
+name: Vell Crow
+role: healer
+tags: [pocket]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 175}
+  ult_charge: {max: 1700, start: 0}
+
+body:
+  shape: capsule
+  height: 1.7
+  radius: 0.38
+  eye_height: 1.55
+  mass: 60
+
+hit_shapes:
+  body: {shape: capsule, height: 1.4, radius: 0.36, at: [0, 0.7, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.55, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.8
+  jump_height: 1.2
+  air_control: 0.5
+
+model:
+  file: vell_crow.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  peck:
+    name: Peck
+    slot: primary
+    trigger: hold
+    cooldown: 0.35
+    animation: Fire
+    do:
+      - ray:
+          range: 25
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 20}
+
+  hook_and_loop:
+    name: Hook and Loop
+    slot: secondary
+    trigger: press
+    cooldown: 10
+    do:
+      - ray:
+          range: 15
+          affects: [allies]
+          on_hit:
+            - status: {status: damage_boost, duration: 4, strength: 0.25}
+
+  stick:
+    name: Stick
+    slot: ability_1
+    trigger: press
+    cooldown: 2
+    do:
+      - ray:
+          range: 15
+          affects: [allies]
+          on_hit:
+            - deploy: {entity: stitch, at: target}
+
+  rip_cord:
+    name: Rip Cord
+    slot: ability_2
+    trigger: press
+    cooldown: 7
+    do:
+      - ray:
+          range: 25
+          affects: [allies]
+          on_hit:
+            # pulls Vell Crow to the ally, not the ally to Vell Crow
+            - move: {kind: pull, to: self, toward: target, speed: 30, stop_distance: 1.5}
+
+  inseparable:
+    name: Inseparable
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1700}
+    do:
+      - ray:
+          range: 15
+          affects: [allies]
+          on_hit:
+            - status: {status: regenerating, duration: 8, strength: 80}
+            - status: {status: damage_resist, duration: 8, strength: 0.4}
+            - status: {status: regenerating, duration: 8, strength: 80, to: self}
+            - status: {status: damage_resist, duration: 8, strength: 0.4, to: self}
+
+entities:
+  stitch:
+    motion: scripted
+    attached_to: target            # rides on the ally it was stuck to
+    lifetime: 10
+    limit: 1                       # sticking to a new ally drops the old one
+    on_tick:
+      every: 0.5
+      effects:
+        - resource: {resource: health, delta: +20, to: attached}
