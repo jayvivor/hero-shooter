@@ -1,0 +1,29 @@
+# CAPTURE THE FLAG ruleset.
+#
+# One flag starts in the middle of the map. Touch it to carry it; it drops
+# where you are defeated. Carry it to your team's goal, which is deep on the
+# other team's side, and hold it there with no enemy inside the goal for a
+# moment to score a point. Then the flag is gone for a while so both teams can
+# regroup, and comes back in the middle.
+#
+# `extends: standard` means everything not written here (movement, resources,
+# statuses, damage) is the standard ruleset's, so heroes tuned for standard
+# play the same here.
+#
+# The map must have these zones: `flag`, and a `goal` for each team (a team's
+# goal is where THAT team scores).
+
+schema: ruleset/1
+id: capture
+extends: standard
+script: capture.py
+class: CaptureRuleset
+
+match:
+  mode: capture_the_flag
+  score_to_win: 3          # captures
+  round_time: 300          # at the end, most captures wins; level is a draw
+  capture_time: 1.0        # seconds the carrier must hold the goal with no enemy in it
+  flag_downtime: 10.0      # seconds the flag is gone after a capture
+  flag_return_time: 20.0   # seconds a dropped flag lies there before going back to the middle (0: never)
+  pickup_radius: 1.6       # how close counts as touching the flag, in metres

@@ -1,0 +1,131 @@
+# Gravehook: displacement DPS. A skeleton rogue who drags enemies where they don't want to be.
+# Model: KayKit Skeletons pack by Kay Lousberg (CC0). Kit adapted from mr_wright.yaml.
+schema: hero/1
+id: gravehook
+name: Gravehook
+role: dps
+tags: [displacement]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 225}
+  ammo: {max: 6}
+  ult_charge: {max: 1700, start: 0}
+
+body:
+  shape: capsule
+  height: 2.2
+  radius: 0.49
+  eye_height: 1.71          # the model's eye level
+  mass: 80
+
+# Sized to the model: these characters have big heads and short bodies.
+# A standard hero stands at the model's own size (about 2.2 m); tanks are larger, Tagalong smaller.
+hit_shapes:
+  body: {shape: capsule, height: 1.38, radius: 0.4, at: [0, 0.7, 0]}
+  head: {shape: sphere, radius: 0.43, at: [0, 1.71, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: models/Skeleton_Rogue.glb
+  parts: [Skeleton_Rogue_Hood, Skeleton_Rogue_Cape]        # optional pieces of that file to show
+  attach:                    # separate models held at a joint
+    - {file: models/props/Skeleton_Crossbow.gltf, to: handslot.r}
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [first_person, third_person, top_down]
+
+abilities:
+  bone_bolt:
+    name: Bone Bolt
+    slot: primary
+    trigger: hold
+    sound: crossbow
+    animation: 1H_Ranged_Shoot
+    cost: {ammo: 1}
+    cooldown: 0.4
+    do:
+      - ray:
+          range: 40
+          falloff: {start: 20, end: 40, min: 0.5}
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 35, tags: [bullet]}
+
+  come_here:
+    name: Come Here
+    slot: ability_1
+    trigger: press
+    look: dark
+    sound: throw
+    animation: Throw
+    cooldown: 8
+    do:
+      - deploy: {entity: bone_hook, at: muzzle}
+
+  off_you_go:
+    name: Off You Go
+    slot: ability_2
+    trigger: press
+    sound: swing_heavy
+    animation: Unarmed_Melee_Attack_Kick
+    cooldown: 7
+    do:
+      - swing:
+          shape: {shape: sphere, radius: 3}
+          at: [0, 1.46, 2.44]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 25, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 16, lift: 5}
+
+  grave_pull:
+    name: Grave Pull
+    slot: ultimate
+    trigger: press
+    look: dark
+    animation: Spellcast_Summon
+    cost: {ult_charge: 1700}
+    do:
+      - burst:
+          radius: 8
+          at: aim_point
+          range: 25
+          affects: [enemies]
+          on_hit:
+            - move: {kind: pull, toward: centre, speed: 20}
+            - status: {status: stunned, duration: 0.8}
+            - damage: {amount: 40}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    animation: 1H_Ranged_Reload
+    cast_time: 1.3
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +6}
+
+entities:
+  bone_hook:
+    model: {file: models/props/bone_A.gltf, fit: [0.9, 0.36, 0.26], yaw: 90, spin: 0}
+    motion: ballistic
+    speed: 30
+    gravity_scale: 0
+    on_contact: destroy
+    lifetime: 0.7
+    body_shape: {shape: sphere, radius: 0.2}
+    attack_shape: {shape: sphere, radius: 0.4}
+    affects: [enemies]
+    after_hit: destroy
+    on_hit:
+      - damage: {amount: 20}
+      - move: {kind: pull, toward: owner, speed: 25, stop_distance: 2}

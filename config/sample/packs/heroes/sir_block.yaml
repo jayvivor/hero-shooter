@@ -1,0 +1,136 @@
+# Sir Block: shield tank. A knight who holds a barrier the team fights behind.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0). Kit adapted from body_block.yaml.
+schema: hero/1
+id: sir_block
+name: Sir Block
+role: tank
+tags: [shield]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 500}
+  barrier: {max: 900, regen: 50, regen_delay: 2, custom: true}   # hero-only pool: the shield's health
+  ult_charge: {max: 2000, start: 0}
+
+body:
+  shape: capsule
+  height: 2.5
+  radius: 0.67
+  eye_height: 1.9          # the model's eye level
+  mass: 170
+
+# Sized to the model: these characters have big heads and short bodies.
+# A standard hero stands at the model's own size (about 2.2 m); tanks are larger, Tagalong smaller.
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.44, at: [0, 0.74, 0]}
+  head: {shape: sphere, radius: 0.54, at: [0, 1.9, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.0
+  jump_height: 0.9
+  air_control: 0.2
+
+model:
+  file: models/Knight.glb
+  parts: [Knight_Helmet, Rectangle_Shield, 1H_Sword, Knight_Cape]        # optional pieces of that file to show
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [first_person, third_person, top_down]
+
+abilities:
+  sword_sweep:
+    name: Sword Sweep
+    slot: primary
+    trigger: hold
+    sound: swing_heavy
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.8
+    do:
+      - swing:
+          shape: {shape: box, size: [3.66, 1.83, 3.05]}
+          at: [0, 1.46, 1.46]
+          active: 0.2
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 55, tags: [melee]}
+
+  hold_the_line:
+    name: Hold the Line
+    slot: secondary
+    trigger: hold
+    animation: Blocking
+    do:
+      # the barrier exists only while the button is held
+      - deploy: {entity: barrier, at: self, while_held: true}
+
+  shield_charge:
+    name: Shield Charge
+    slot: ability_1
+    trigger: press
+    sound: dash
+    animation: Block_Attack
+    cooldown: 8
+    do:
+      - self:
+          - move: {kind: push, direction: aim, speed: 16}
+      - swing:
+          shape: {shape: box, size: [1.95, 2.2, 1.95]}
+          at: [0, 1.22, 0.98]
+          active: 0.5
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 12, lift: 3}
+
+  rally:
+    name: Rally
+    slot: ability_2
+    trigger: press
+    look: gold
+    sound: buff
+    animation: Cheer
+    cooldown: 12
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - status: {status: damage_resist, duration: 4, strength: 0.25}
+
+  wall_to_wall:
+    name: Wall to Wall
+    slot: ultimate
+    trigger: press
+    animation: Spellcast_Raise
+    cost: {ult_charge: 2000}
+    do:
+      - deploy: {entity: great_wall, at: self}
+
+entities:
+  barrier:
+    model: {file: models/Knight.glb, part: Rectangle_Shield, fit: [5, 3, 0.5], at: [0, -1.5, 0], ghost: true}
+    motion: scripted
+    attached_to: owner
+    offset: [0, 1.5, 1.5]          # held out in front
+    limit: 1
+    hit_shapes:
+      panel: {shape: box, size: [5, 3, 0.3], at: [0, 0, 0]}
+    hittable_by: [enemies]         # allies shoot through it
+    absorbs_into: barrier          # damage it takes drains the owner's barrier pool
+
+  great_wall:
+    model:                      # three ghostly wall sections
+      - {file: models/props/dungeon_wall.glb, fit: [4, 5, 0.6], at: [-4, -2.5, 0], ghost: true}
+      - {file: models/props/dungeon_wall.glb, fit: [4, 5, 0.6], at: [0, -2.5, 0], ghost: true}
+      - {file: models/props/dungeon_wall.glb, fit: [4, 5, 0.6], at: [4, -2.5, 0], ghost: true}
+    motion: static
+    lifetime: 8
+    offset: [0, 2.5, 2]
+    resources:
+      health: {max: 2000}
+    hit_shapes:
+      panel: {shape: box, size: [12, 5, 0.5], at: [0, 0, 0]}
+    hittable_by: [enemies]

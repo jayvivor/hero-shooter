@@ -1,0 +1,34 @@
+# KING OF THE HILL ruleset.
+#
+# One area, the hill, starts neutral. A team claims it by having at least one
+# hero on it and no enemy on it for `transfer_time`. The owner keeps it, and
+# keeps filling its meter, until the other team claims it the same way; who is
+# standing where does not matter in between. When a meter is full the owner
+# wins as soon as no enemy has touched the hill for `transfer_time` (the owner
+# does not have to be on it).
+#
+# So that a fight cannot last for ever there are three time limits:
+#   soft_limit   after it, every defeat adds `overtime_penalty` seconds to
+#                everyone's respawn time
+#   firm_limit   after it, nobody respawns
+#   hard_limit   the match is a draw, whatever the meters say
+#
+# `extends: standard`: everything not written here is the standard ruleset's.
+# The map must have a zone named `hill`.
+
+schema: ruleset/1
+id: hill
+extends: standard
+script: hill.py
+class: HillRuleset
+
+match:
+  mode: king_of_the_hill
+  score_to_win: 100        # the meter, in percent (shown as the score)
+  fill_time: 100.0         # seconds of owning the hill to fill the meter
+  transfer_time: 1.0       # seconds alone on the hill to claim it, and to secure a full meter
+  soft_limit: 240
+  firm_limit: 360
+  hard_limit: 480
+  round_time: 480          # what the clock counts down to: the hard limit
+  overtime_penalty: 1.0    # seconds added to respawns per defeat after the soft limit
