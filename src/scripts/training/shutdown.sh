@@ -1,4 +1,5 @@
 #!/bin/bash
+# For a Google Cloud machine (not used by infra/terraform, which is for RunPod).
 # Runs when the machine is being stopped, including when Google takes back a
 # spot machine (about 30 seconds' notice). Ask the training script to save,
 # then copy what there is to the bucket.

@@ -10,7 +10,7 @@ variable "build_image" {
 }
 
 variable "project_dir" {
-  description = "Your local copy of the project, which the image is built from."
+  description = "Your local copy of the project (the folder holding train.Dockerfile), which the image is built from."
   type        = string
   default     = "../.."
 }

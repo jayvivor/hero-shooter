@@ -1,4 +1,5 @@
 #!/bin/bash
+# For a Google Cloud machine (not used by infra/terraform, which is for RunPod).
 # Runs as root every time the machine starts. It gets the code and the game
 # content, brings back the run from the bucket, builds the container and
 # trains, copying the run to the bucket as it goes.
@@ -66,7 +67,7 @@ gcloud storage rsync --recursive "gs://$BUCKET/content" "$WORK/repo" || finish "
 # ---- the run so far, if there is one
 gcloud storage rsync --recursive "gs://$BUCKET/runs/$RUN_NAME" "$RUN" || echo "no earlier run in the bucket; starting fresh"
 
-docker build -f "$WORK/repo/cloud/Dockerfile" -t hero-train "$WORK/repo" || finish "failed: the container did not build"
+docker build -f "$WORK/repo/train.Dockerfile" -t hero-train "$WORK/repo" || finish "failed: the container did not build"
 
 # ---- copy the run to the bucket every few minutes while training
 (

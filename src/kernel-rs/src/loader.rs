@@ -1,10 +1,10 @@
 //! Loading content: a build file names a ruleset, a map and the heroes on
 //! each team, and can carry tweaks that rebalance heroes without editing them.
 //!
-//! - `builds/default.yaml`: the build
-//! - `packs/heroes/<hero>.yaml`: one file per hero
-//! - `packs/rulesets/<id>/ruleset.yaml`: the ruleset's numbers
-//! - `packs/maps/<id>.yaml`: a box map, or a grid map built from a kit
+//! - `config/builds/default.yaml`: the build
+//! - `config/packs/heroes/<hero>.yaml`: one file per hero
+//! - `config/packs/rulesets/<id>/ruleset.yaml`: the ruleset's numbers
+//! - `config/packs/maps/<id>.yaml`: a box map, or a grid map built from a kit
 //!
 //! This reads the same files the Python loader reads and produces the same
 //! solids, spawns and hero definitions. The friendly, exhaustive hero file
@@ -448,7 +448,7 @@ pub fn load_map(path: &Path) -> Result<MapDef, PackError> {
 pub struct LoadOptions {
     /// Use these teams (name, hero ids) instead of the ones the build file lists.
     pub teams: Option<Vec<(String, Vec<String>)>>,
-    /// Also load every hero file in `packs/heroes`, so that `Pack::with_teams`
+    /// Also load every hero file in `config/packs/heroes`, so that `Pack::with_teams`
     /// can put any of them on a team later without reading files again.
     pub all_heroes: bool,
 }

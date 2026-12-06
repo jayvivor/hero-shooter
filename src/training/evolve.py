@@ -25,8 +25,8 @@ good move was. The only thing that counts is whether its team won.
 
 Run it from anywhere:
 
-    python training/evolve.py training/evolve.yaml          run, or carry on a run
-    python training/evolve.py training/evolve.yaml --plan   show the size of the run and stop
+    python src/training/evolve.py config/training/evolve.yaml          run, or carry on a run
+    python src/training/evolve.py config/training/evolve.yaml --plan   show the size of the run and stop
 
 Everything that can be changed is in the YAML file.
 
@@ -59,7 +59,7 @@ class Strict(BaseModel):
 
 
 class RunSettings(Strict):
-    folder: str = "runs/first"
+    folder: str = "../../data/training/evolve/runs/first"
     builds: List[str] = Field(default_factory=lambda: ["../builds/default.yaml", "../builds/ctf.yaml", "../builds/koth.yaml"], min_length=1)
     seed: int = Field(1, ge=0)
     workers: int = Field(0, ge=0)
@@ -1048,13 +1048,10 @@ def prepare_replays(cfg):
     mode's build: the fingerprint of the files that decide how a match plays,
     and the map's id. The game checks the fingerprint before it plays a
     replay back."""
-    project = Path(cfg.run.builds[0]).parent.parent
+    project = Path(__file__).resolve().parents[1]         # src, where heroshooter sits beside this script's folder
     if not (project / "heroshooter").is_dir():
-        project = Path(__file__).resolve().parents[1]
-    if not (project / "heroshooter").is_dir():
-        raise SystemExit("checkins.replays is on, but the game's heroshooter folder was not found beside the builds "
-                         "folder or beside this script's folder. Keep the builds in the game's builds folder, or turn "
-                         "checkins.replays off.")
+        raise SystemExit("checkins.replays is on, but the game's heroshooter folder was not found beside this script's "
+                         "folder. Keep training and heroshooter side by side in src, or turn checkins.replays off.")
     if str(project) not in sys.path:
         sys.path.insert(0, str(project))
     from heroshooter.packs import load_build
@@ -1075,7 +1072,7 @@ def save_state(folder, generation, rating, born, lifetime, sizes, parameters):
 
 def main():
     parser = argparse.ArgumentParser(description="A ranked ladder of agents that learn only by evolution.")
-    parser.add_argument("settings", nargs="?", default=str(Path(__file__).with_name("evolve.yaml")), help="the YAML settings file")
+    parser.add_argument("settings", nargs="?", default=str(Path(__file__).resolve().parents[2] / "config" / "training" / "evolve.yaml"), help="the YAML settings file")
     parser.add_argument("--plan", action="store_true", help="show how big the run is, then stop")
     args = parser.parse_args()
     cfg = load_settings(args.settings)

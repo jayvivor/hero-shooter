@@ -9,8 +9,9 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 from heroshooter.net.client import ScriptedPlayer   # noqa: E402
 from heroshooter.net.server import Server            # noqa: E402
@@ -27,7 +28,7 @@ def pump(player, until, timeout=20.0):
 
 
 def main():
-    pack = load_build(ROOT / "builds" / "default.yaml")
+    pack = load_build(ROOT / "config" / "builds" / "default.yaml")
     replays = Path(tempfile.mkdtemp())
     log = []
     server = Server(pack, seed=3, port=0, lobby=True, min_players=2, record_to=replays,

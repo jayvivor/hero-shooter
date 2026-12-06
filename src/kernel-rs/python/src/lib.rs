@@ -5,7 +5,7 @@
 //! ```python
 //! import hskernel as hs
 //!
-//! pack = hs.load("builds/default.yaml", all_heroes=True)
+//! pack = hs.load("config/builds/default.yaml", all_heroes=True)
 //! pack = pack.with_teams({"blue": ["bolt", "vesper", "brute"], "red": ["shiv", "marrow", "ram"]})
 //! match = hs.Match(pack, seed=7, players="all")     # every hero takes its input from Python
 //! while not match.over:
@@ -290,7 +290,7 @@ impl Pack {
 /// Load a build file.
 ///
 /// teams: use these teams instead of the build's own.
-/// all_heroes: also load every hero in packs/heroes, so `Pack.with_teams`
+/// all_heroes: also load every hero in config/packs/heroes, so `Pack.with_teams`
 /// can field any of them later without reading files again.
 #[pyfunction]
 #[pyo3(signature = (build, teams=None, all_heroes=false))]
@@ -956,7 +956,7 @@ impl Match {
     }
 
     /// The full state as text, every number as its exact bits (the lines
-    /// `kernel-rs/tools/parity.py` compares against the Python kernel).
+    /// `src/kernel-rs/tools/parity.py` compares against the Python kernel).
     fn trace(&self) -> String {
         let mut out = Vec::new();
         heroshooter::trace::trace_tick(&self.world, &mut out).expect("writing to memory cannot fail");

@@ -8,14 +8,15 @@ directly, so the bots and the fighting do not get in the way.
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 from heroshooter.packs import create_world, load_build  # noqa: E402
 
 
 def make(build):
-    pack = load_build(ROOT / "builds" / build)
+    pack = load_build(ROOT / "config" / "builds" / build)
     world, _ = create_world(pack, seed=1)
     world.state["match"]["phase"] = "playing"
     heroes = {h.def_key: h for h in world.heroes()}

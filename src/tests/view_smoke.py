@@ -8,8 +8,9 @@ from pathlib import Path
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 import pygame                                                   # noqa: E402
 
@@ -21,7 +22,7 @@ from heroshooter.view.audio import Audio                        # noqa: E402
 def main():
     pygame.init()
     screen = pygame.display.set_mode((960, 540))
-    pack = load_build(ROOT / "builds" / "original.yaml")
+    pack = load_build(ROOT / "config" / "builds" / "original.yaml")
 
     def frames(view, world, n):
         for _ in range(n):
@@ -51,7 +52,7 @@ def main():
     view.follow += 3
     frames(view, world, 200)
 
-    pack = load_build(ROOT / "builds" / "default.yaml")     # the build whose heroes have models
+    pack = load_build(ROOT / "config" / "builds" / "default.yaml")     # the build whose heroes have models
     world, hero = create_world(pack, seed=7, player="bolt")
     view = View(screen, world, hero, "third_person", audio)
     frames(view, world, 400)

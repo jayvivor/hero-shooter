@@ -10,14 +10,15 @@ import math
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 from heroshooter.check import check_hero                       # noqa: E402
 from heroshooter.kernel import vec                             # noqa: E402
 from heroshooter.packs import apply_tweaks, create_world, load_build, load_yaml   # noqa: E402
 
-BUILD = ROOT / "builds" / "original.yaml"
+BUILD = ROOT / "config" / "builds" / "original.yaml"
 A = (-17.0, 0.0, 3.0)        # open ground on the blue side
 B = (-17.0, 0.0, 13.0)       # ten metres further along +z
 
@@ -447,7 +448,7 @@ def test_same_seed_same_round():
 
 
 def test_tweaks_and_checker():
-    data = load_yaml(ROOT / "packs" / "heroes" / "shooterman.yaml")
+    data = load_yaml(ROOT / "config" / "packs" / "heroes" / "shooterman.yaml")
     tweaked = copy.deepcopy(data)
     apply_tweaks(tweaked, {
         "resources": {"health": {"max": 220}},
@@ -456,7 +457,7 @@ def test_tweaks_and_checker():
     assert tweaked["resources"]["health"]["max"] == 220
     assert tweaked["abilities"]["long_shot"]["do"][0]["ray"]["on_hit"][0]["damage"]["amount"] == 50
     assert tweaked["resources"]["ammo"] == data["resources"]["ammo"]
-    cfg = load_yaml(ROOT / "packs" / "rulesets" / "standard" / "ruleset.yaml")
+    cfg = load_yaml(ROOT / "config" / "packs" / "rulesets" / "standard" / "ruleset.yaml")
     assert check_hero("shooterman.yaml", data, cfg) == []
     typo = copy.deepcopy(data)
     typo["resources"]["helth"] = typo["resources"].pop("health")

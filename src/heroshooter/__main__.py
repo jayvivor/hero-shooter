@@ -14,8 +14,10 @@ from pathlib import Path
 from .packs import PackError, check_all_heroes, create_world, load_build
 from .stats import Stats
 
-ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BUILD = ROOT / "builds" / "default.yaml"
+ROOT = Path(__file__).resolve().parents[2]         # the project folder: config/, data/ and src/ are in it
+BUILDS = ROOT / "config" / "builds"
+PACKS = ROOT / "config" / "packs"
+DEFAULT_BUILD = BUILDS / "default.yaml"
 
 
 def _load(args):
@@ -27,7 +29,7 @@ def _load(args):
 
 def cmd_check(args):
     build = load_build(args.build) if Path(args.build).exists() else None
-    root = build.root if build else ROOT / "packs"
+    root = build.root if build else PACKS
     rid = build.build.get("ruleset", "standard") if build else "standard"
     report = check_all_heroes(root, rid)
     bad = 0
@@ -50,7 +52,7 @@ def cmd_bake(args):
     if importlib.util.find_spec("fast_simplification") is None:
         print("note: fast-simplification is not installed, so models keep every triangle "
               "and will draw slowly.\n      pip install fast-simplification")
-    root = load_build(args.build).root if Path(args.build).exists() else ROOT / "packs"
+    root = load_build(args.build).root if Path(args.build).exists() else PACKS
     print(f"Baking hero models in {root / 'heroes'}")
     results = bake_all(root, only=set(args.heroes) or None)
     print(f"{len(results)} model(s) baked into {root / 'heroes' / 'models' / 'baked'}")
@@ -118,7 +120,7 @@ def find_godot(given=None):
     return None
 
 
-REPLAYS = ROOT / "replays"
+REPLAYS = ROOT / "data" / "replays"
 
 
 def _open_replay(args):
@@ -129,7 +131,7 @@ def _open_replay(args):
     if not path.exists() and (REPLAYS / path.name).exists():
         path = REPLAYS / path.name
     replay = Replay(path)
-    build = ROOT / "builds" / replay.header.get("build", "")
+    build = BUILDS / replay.header.get("build", "")
     if not build.exists():
         print(f"This replay was made with the build {replay.header.get('build')!r}, which is not in the builds folder.")
         return None, None
@@ -221,7 +223,7 @@ def cmd_godot(args):
     """Start the game server and open the Godot view on it."""
     import subprocess
     godot = find_godot(args.godot)
-    project = ROOT / "godot"
+    project = ROOT / "src" / "godot"
     if godot is None:
         print("Could not find Godot 4. Either:\n"
               "  - pass it:      python -m heroshooter godot --godot /path/to/Godot\n"

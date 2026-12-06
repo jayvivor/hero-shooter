@@ -11,14 +11,14 @@ server, the Godot view, the tests and old replays all work as before.
 
 You need Rust (rustup.rs). From the project folder:
 
-    cargo build --release --manifest-path kernel-rs/Cargo.toml
+    cargo build --release --manifest-path src/kernel-rs/Cargo.toml
 
-    kernel-rs/target/release/heroshooter-kernel sim -v            # a round of bots, same report as `python -m heroshooter sim -v`
-    kernel-rs/target/release/heroshooter-kernel sim --seed 7 --build builds/original.yaml
-    kernel-rs/target/release/heroshooter-kernel bench --rounds 8  # how fast it runs
-    kernel-rs/target/release/heroshooter-kernel replay NAME.rep   # re-run a recorded match and check it is identical
+    src/kernel-rs/target/release/heroshooter-kernel sim -v            # a round of bots, same report as `python -m heroshooter sim -v`
+    src/kernel-rs/target/release/heroshooter-kernel sim --seed 7 --build config/builds/original.yaml
+    src/kernel-rs/target/release/heroshooter-kernel bench --rounds 8  # how fast it runs
+    src/kernel-rs/target/release/heroshooter-kernel replay NAME.rep   # re-run a recorded match and check it is identical
 
-`--build` defaults to `builds/default.yaml`.
+`--build` defaults to `config/builds/default.yaml`.
 
 ## From Python
 
@@ -30,7 +30,7 @@ state back as a NumPy array. See `python/README.md`.
 
 ## Checking it against Python
 
-    python kernel-rs/tools/parity.py --all
+    python src/kernel-rs/tools/parity.py --all
 
 This steps both kernels side by side and compares, after every tick, every
 hero's position, velocity, aim, input, pools, statuses, cooldowns and bot
@@ -42,7 +42,7 @@ match, a build with tweaks, matches with players joining and leaving
 the flag and king of the hill that reach overtime, sudden death, the hard
 limit and a flag going home.
 
-    cargo test --release --manifest-path kernel-rs/Cargo.toml
+    cargo test --release --manifest-path src/kernel-rs/Cargo.toml
 
 runs the tests that need no Python, including snapshot and restore mid-round.
 
@@ -83,8 +83,8 @@ runs the tests that need no Python, including snapshot and restore mid-round.
 
 ## Where it differs from the Python kernel
 
-- **Pack scripts.** Hero hooks (`packs/heroes/scripts/*.py`) and the ruleset
-  classes (`standard.py`, `capture.py`, `hill.py` under `packs/rulesets`) are
+- **Pack scripts.** Hero hooks (`config/packs/heroes/scripts/*.py`) and the ruleset
+  classes (`standard.py`, `capture.py`, `hill.py` under `config/packs/rulesets`) are
   Python and cannot run here. The two hooks the packs use (`brute.lifesteal`,
   `beefy_boi.lifesteal`) and all three ruleset classes (team deathmatch,
   capture the flag, king of the hill) are built in, in `src/ruleset.rs`. A

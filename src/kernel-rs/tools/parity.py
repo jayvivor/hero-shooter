@@ -6,12 +6,12 @@ velocity, aim, input, pools, statuses, cooldowns and bot timer; each
 deployable's position and lifetime; the scores and the clock) is compared as
 an exact bit pattern. The first difference stops the run and is printed.
 
-    python kernel-rs/tools/parity.py                       # default build, seeds 1-3
-    python kernel-rs/tools/parity.py --seeds 1 2 3 4 5
-    python kernel-rs/tools/parity.py --build builds/original.yaml
-    python kernel-rs/tools/parity.py --map arena           # the same heroes on another map
-    python kernel-rs/tools/parity.py --players             # with people playing (see below)
-    python kernel-rs/tools/parity.py --all                 # every mode, both maps, tweaks, players
+    python src/kernel-rs/tools/parity.py                       # default build, seeds 1-3
+    python src/kernel-rs/tools/parity.py --seeds 1 2 3 4 5
+    python src/kernel-rs/tools/parity.py --build config/builds/original.yaml
+    python src/kernel-rs/tools/parity.py --map arena           # the same heroes on another map
+    python src/kernel-rs/tools/parity.py --players             # with people playing (see below)
+    python src/kernel-rs/tools/parity.py --all                 # every mode, both maps, tweaks, players
 
 `--players` covers the parts bots never touch: taking a hero over from a bot,
 handing it back, and input arriving from outside. It records a match in
@@ -19,7 +19,7 @@ Python with three made-up players who join and leave part-way through, saves
 it as an ordinary replay file, and has both kernels play that file back.
 
 Run it from the project folder (the one holding `heroshooter` and `packs`).
-Build the Rust kernel first:  cargo build --release --manifest-path kernel-rs/Cargo.toml
+Build the Rust kernel first:  cargo build --release --manifest-path src/kernel-rs/Cargo.toml
 """
 import argparse
 import struct
@@ -29,8 +29,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = HERE.parents[1]
+ROOT = HERE.parents[2]
+sys.path.insert(0, str(SRC))
 
 from heroshooter.packs import create_world, load_build  # noqa: E402
 from heroshooter.replay import Recorder, Replay, apply_packed, pack_input, take_control  # noqa: E402
@@ -265,7 +266,7 @@ def short_rules(build, tmp, name, base, match):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--build", default=str(ROOT / "builds" / "default.yaml"))
+    p.add_argument("--build", default=str(ROOT / "config" / "builds" / "default.yaml"))
     p.add_argument("--seeds", type=int, nargs="*", default=[1, 2, 3])
     p.add_argument("--seconds", type=float, help="stop each round after this many seconds of game time")
     p.add_argument("--map", help="play on this map instead of the build's own")
@@ -278,9 +279,9 @@ def main():
         return 2
     with tempfile.TemporaryDirectory() as tmp:
         if args.all:
-            default, original = ROOT / "builds" / "default.yaml", ROOT / "builds" / "original.yaml"
+            default, original = ROOT / "config" / "builds" / "default.yaml", ROOT / "config" / "builds" / "original.yaml"
             runs = [("team deathmatch (default build)", default), ("team deathmatch (original build)", original),
-                    ("capture the flag", ROOT / "builds" / "ctf.yaml"), ("king of the hill", ROOT / "builds" / "koth.yaml"),
+                    ("capture the flag", ROOT / "config" / "builds" / "ctf.yaml"), ("king of the hill", ROOT / "config" / "builds" / "koth.yaml"),
                     ("default build on the arena map", variant(default, tmp, map="arena")),
                     ("original build on the undercroft map", variant(original, tmp, map="undercroft")),
                     ("mirror match (the same six heroes on both teams)", variant(default, tmp, map="arena", teams={
@@ -290,9 +291,9 @@ def main():
                         "bolt": {"resources": {"health": {"max": 320}},
                                  "abilities.crossbow_bolt.cooldown": 0.3},
                         "ram": {"movement": {"walk_speed": 7.0}}}))]
-            hill = short_rules(ROOT / "builds" / "koth.yaml", tmp, "hill_short", "hill",
+            hill = short_rules(ROOT / "config" / "builds" / "koth.yaml", tmp, "hill_short", "hill",
                                {"fill_time": 2000.0, "soft_limit": 25, "firm_limit": 50, "hard_limit": 90, "round_time": 90})
-            flag = short_rules(ROOT / "builds" / "ctf.yaml", tmp, "capture_short", "capture",
+            flag = short_rules(ROOT / "config" / "builds" / "ctf.yaml", tmp, "capture_short", "capture",
                                {"score_to_win": 50, "round_time": 150, "flag_return_time": 2.0, "flag_downtime": 3.0})
             if hill is not None and flag is not None:
                 runs += [("king of the hill into overtime, sudden death and the hard limit", hill),

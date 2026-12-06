@@ -13,8 +13,8 @@
        money.
 
 Environment:
-    SCRIPT          the script to run               (training/learn.py)
-    SETTINGS        its YAML settings file          (training/config/learn.yaml)
+    SCRIPT          the script to run               (src/training/learn.py)
+    SETTINGS        its YAML settings file          (config/training/learn.yaml)
     RUN_FOLDER      where the run is kept           (/runs/deep)
     WORKERS         worker processes, overriding everything else
     SYNC_BUCKET     s3://bucket/folder to keep a copy of the run in; unset = no copy
@@ -132,15 +132,15 @@ def stop_pod():
 
 
 def main():
-    script = Path(os.environ.get("SCRIPT", "training/learn.py"))
-    settings = Path(os.environ.get("SETTINGS", "training/config/learn.yaml"))
+    script = Path(os.environ.get("SCRIPT", "src/training/learn.py"))
+    settings = Path(os.environ.get("SETTINGS", "config/training/learn.yaml"))
     folder = os.environ.get("RUN_FOLDER", "/runs/deep")
     bucket = os.environ.get("SYNC_BUCKET", "")
     minutes = float(os.environ.get("SYNC_MINUTES", "10") or 10)
     for needed in (script, settings):
         if not needed.exists():
-            raise SystemExit(f"{needed} is not in the image. Files under training/config, packs and builds are not in the "
-                             f"git repository; they have to be in place when the image is built.")
+            raise SystemExit(f"{needed} is not in the image. The config folder is not in the git repository; it has to be "
+                             f"in place when the image is built.")
     start_ssh()
     Path(folder).mkdir(parents=True, exist_ok=True)
     copy_run(folder, bucket, restore=True)

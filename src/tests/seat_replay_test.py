@@ -11,8 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 from heroshooter import replay as rp                                 # noqa: E402
 from heroshooter.net.server import Session                           # noqa: E402
@@ -28,7 +29,7 @@ def record(build, folder):
     """Play a match with TEAMS, three seats driven by a script, and save it as version 3."""
     blank = rp.Replay.__new__(rp.Replay)            # only to borrow load_pack: a build with other teams
     blank.header = {"teams": TEAMS}
-    pack = blank.load_pack(ROOT / "builds" / build)
+    pack = blank.load_pack(ROOT / "config" / "builds" / build)
     world, _ = create_world(pack, seed=7)
     seat = rp.seats(world)
     inputs, last, checks = {s: {} for s in DRIVEN}, {}, []
@@ -59,7 +60,7 @@ def main():
             path = record(build, tmp)
             replay = rp.Replay(path)
             assert replay.by_seat and replay.players == sorted(DRIVEN)
-            pack = replay.load_pack(ROOT / "builds" / build)
+            pack = replay.load_pack(ROOT / "config" / "builds" / build)
             assert pack.teams == TEAMS and replay.matches(pack)
             world, drifted = rp.run_headless(replay, pack)
             assert drifted is None, f"{build}: went differently from tick {drifted}"

@@ -36,12 +36,13 @@ struct Args {
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let exe = std::env::current_exe().ok();
-    // default build: ../builds/default.yaml beside the kernel-rs folder, or ./builds/default.yaml
-    let mut candidates = vec![PathBuf::from("builds/default.yaml"), PathBuf::from("../builds/default.yaml")];
+    // default build: config/builds/default.yaml in the project folder, looked for from the
+    // project folder, from src, from src/kernel-rs, and from where this program sits
+    let mut candidates: Vec<PathBuf> = ["", "../", "../../"].iter().map(|up| PathBuf::from(format!("{up}config/builds/default.yaml"))).collect();
     if let Some(dir) = exe.as_ref().and_then(|e| e.parent()) {
-        candidates.push(dir.join("../../../builds/default.yaml"));
+        candidates.push(dir.join("../../../../config/builds/default.yaml"));
     }
-    let build = candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("builds/default.yaml"));
+    let build = candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("config/builds/default.yaml"));
     let mut a = Args { build, seed: 1, seconds: None, ticks: None, rounds: 8, verbose: false, force: false, replay: None, rest: Vec::new() };
     let mut i = 0;
     let value = |i: &mut usize| -> Result<String, String> {

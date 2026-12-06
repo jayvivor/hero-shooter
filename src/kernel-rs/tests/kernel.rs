@@ -10,7 +10,7 @@ use heroshooter::trace::trace_tick;
 use heroshooter::world::{Phase, World};
 
 fn pack(build: &str) -> Arc<Pack> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("builds").join(build);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("config").join("builds").join(build);
     Arc::new(load_build(&path).expect("the build should load"))
 }
 
@@ -87,7 +87,7 @@ fn a_round_of_bots_finishes() {
 
 #[test]
 fn the_other_game_modes_play_as_python_plays_them() {
-    // the results `python -m heroshooter sim --build builds/<mode>.yaml --seed 1` prints
+    // the results `python -m heroshooter sim --build config/builds/<mode>.yaml --seed 1` prints
     for (build, ticks_played, scores) in [("ctf.yaml", 10268, vec![3, 0]), ("koth.yaml", 10341, vec![100, 0])] {
         let p = pack(build);
         let (mut world, _) = create_world(p.clone(), 1, None).unwrap();

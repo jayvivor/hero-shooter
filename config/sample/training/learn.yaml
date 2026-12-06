@@ -1,0 +1,100 @@
+# Settings for learn.py: a ranked ladder of players that learn by deep learning.
+#
+#   python training/learn.py training/learn.yaml          run (or carry on a run)
+#   python training/learn.py training/learn.yaml --plan   show how big this is, then stop
+#
+# Paths are relative to this file. The draft, ladder, match and senses groups
+# mean exactly what they mean in evolve.yaml: the same code reads them.
+
+run:
+  folder: f:\Dev\hero-shooter\training\runs\otp        # networks, progress and results are kept here; running again carries on from it
+  # One build per game mode. The modes get equal numbers of matches. All of
+  # them must list the same heroes; those are the roster players draft from.
+  builds:
+    - ../builds/default.yaml      # team deathmatch
+    - ../builds/ctf.yaml          # capture the flag
+    - ../builds/koth.yaml         # king of the hill
+  seed: 1
+  workers: 0                      # processes playing matches; 0 = one per CPU core, less one for the networks
+  updates: 100000                 # stop after this many rounds of play-then-learn; raise it and run again to go further
+  device: auto                    # auto (graphics card if PyTorch can see one), gpu, or cpu
+
+population:
+  # Every agent here is a separate player with its own network. As shipped:
+  # the twelve One Trick Ponies, one each. Turning on other profiles, or
+  # raising agents_per_variant, adds players; each one multiplies the cost.
+  agents_per_variant: 1
+  profiles:
+    one_trick: true               # one per hero; always stubborn
+    flex_role: false
+    main_and_backups: false
+    ultraflex: false
+  main_and_backups_sample: 24     # only used if main_and_backups is on
+  main_and_backups_fraction: 1.0
+
+draft:
+  team_size: 6
+  role_slots: null                # how many of each role a team wants; null = split evenly
+
+ladder:
+  matchmaking: random             # random, or rating (lobbies of similarly rated players)
+  rating_spread: 50
+  rating_start: 1000
+  rating_change: 10               # a win adds this and a loss takes it away, whoever the teammates were
+
+match:
+  decide_every: 6                 # ticks between a player's decisions; 6 = ten a second
+  max_seconds: null               # stop a match after this much play and give it to the side ahead; null = the ruleset's own limit
+
+senses:
+  view_degrees: 103               # width of what is "on screen"
+  view_degrees_vertical: 70
+  wall_rays: 7                    # distances to walls, spread across the view
+  wall_distance: 30
+  thing_slots: 4                  # nearest deployables on screen; 0 = none
+  own_pools: 2                    # pools only the player's hero has, such as a barrier; 0 = not sensed
+  own_position: false             # where the player is on the map
+  kill_feed: true                 # how many on each side are alive
+  hit_direction: true             # which way damage just came from
+  hearing: true                   # rough direction of the nearest off-screen ability or shot
+  hearing_distance: 25
+  turn_speed: 6.0                 # fastest a player can turn, radians a second
+
+network:
+  # With these two numbers a network is about 3 million numbers. --plan prints the exact count.
+  width: 512                      # width of the layers that read the senses and the memory
+  memory: 640                     # numbers a player carries from one decision to the next
+  thing_kinds: 16                 # how many kinds of deployable a player can tell apart
+
+play:
+  matches_per_worker: 24          # matches each worker plays side by side; more = bigger batches for the graphics card
+  # Decisions every seat makes between two rounds of learning (128 = 12.8
+  # seconds of play). It is also how far back a network's memory is trained.
+  rollout: 128
+
+learning:
+  rate: 0.00025                   # size of each adjustment
+  # How much a result counts for decisions made earlier: each decision back
+  # counts this much of the one after it. At 0.9995 the opening of a
+  # five-minute match still gets about a quarter of the final result.
+  discount: 0.9995
+  trace: 0.95                     # how far along a match credit is spread before the player's own judgement takes over
+  clip: 0.2                       # the most a network's habits may shift in one update
+  passes: 2                       # times each stretch of play is learned from
+  batches: 4                      # pieces each pass is cut into
+  value_weight: 0.5               # how much weight learning to judge a match gets beside learning to play it
+  # A small pull toward keeping choices varied, so a player keeps trying
+  # things. It says nothing about which choices; 0 turns it off.
+  entropy: 0.003
+  max_gradient: 1.0               # a limit on any single adjustment
+  spread: 0.6                     # how widely move amounts vary at the start (it is learned after that)
+  win: 1.0                        # what a player is told when its match ends: these three numbers and nothing else
+  loss: -1.0
+  draw: 0.0
+
+checkins:
+  report_every: 10                # updates between rows in progress.csv, players.csv and modes.csv
+  save_every: 20                  # updates between saves of the whole run (state.pt)
+  keep_every: 500                 # updates between kept copies of every network (the "frozen" folder); 0 = none
+  replay_every: 200               # updates between saved replays (the "replays" folder); 0 = none
+  matches_table: true             # one line per match in matches.csv

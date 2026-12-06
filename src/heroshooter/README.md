@@ -21,22 +21,22 @@ godotengine.org; it is one program, with nothing to install).
 
 Then either of these:
 
-**From a terminal.** Tell it where Godot is, once, and it starts both halves:
+**From a terminal.** In the `src` folder, tell it where Godot is, once, and it starts both halves:
 
     python -m heroshooter godot --godot "/path/to/Godot"
     python -m heroshooter godot --hero brute       # pick your hero (any id in the build)
     python -m heroshooter godot --watch            # watch twelve bots
-    python -m heroshooter godot --build builds/ctf.yaml     # Capture the Flag
-    python -m heroshooter godot --build builds/koth.yaml    # King of the Hill
+    python -m heroshooter godot --build ../config/builds/ctf.yaml     # Capture the Flag
+    python -m heroshooter godot --build ../config/builds/koth.yaml    # King of the Hill
 
 Setting the `GODOT` environment variable to that path saves typing it. On
 some systems the command is `python3`.
 
-**From Godot.** Open the `godot` folder in the Godot editor (Import, then
-pick `godot/project.godot`) and press Play (F5). You get a menu:
+**From Godot.** Open the `src/godot` folder in the Godot editor (Import, then
+pick `src/godot/project.godot`) and press Play (F5). You get a menu:
 
 - **Game** picks what to play: Team Deathmatch, Capture the Flag or King of
-  the Hill. The list is every file in the `builds` folder, so a build you add
+  the Hill. The list is every file in the `config/builds` folder, so a build you add
   shows up here.
 - **Play alone** starts the kernel on your machine (it runs `serve.py` with
   whatever `python3` or `python` it finds) and opens the lobby, where you
@@ -45,7 +45,7 @@ pick `godot/project.godot`) and press Play (F5). You get a menu:
 - **Join** connects to a game someone else is running, by address.
 
 If the menu says it could not start the game, start the kernel by hand in a
-terminal (`python serve.py --lobby`) and Join `127.0.0.1:47600`; the terminal
+terminal (`python serve.py --lobby`, in the project folder) and Join `127.0.0.1:47600`; the terminal
 will show what went wrong.
 
 ## Playing with other people
@@ -66,7 +66,7 @@ picks are played by bots.
   answers this computer. The port is 47600 unless you pass `--port`.
 
 **Everyone must have the same packs.** Each view reads heroes, models and
-sounds from its own copy of the `packs` folder. Nothing checks that yet; if
+sounds from its own copy of the `config/packs` folder. Nothing checks that yet; if
 your copy differs from the host's, you will see the wrong things.
 
 **There is no prediction yet.** Your hero moves when the kernel says so, so
@@ -84,7 +84,7 @@ container with its own network address:
 Then Join `127.0.0.1:47600` from the Godot view. Ada, Ben and Cy are already
 in the lobby; pick a hero and press Ready. `LAG_MS=120 docker compose up`
 adds delay, and `MIN_PLAYERS=3` lets the robots start without you. Rounds
-are saved to `./replays`.
+are saved to `data/replays`.
 
 The scripted players are not the kernel's bots. Each is a separate program
 on a separate connection, sending input the way a person's view does, which
@@ -92,6 +92,8 @@ is the point of the test. They are also much worse at the game: they walk
 straight at the nearest enemy and get stuck on walls.
 
 ### Other commands
+
+Like the ones above, these are run from the `src` folder.
 
     python -m heroshooter sim -v               # no window: run a round, print the result
     python -m heroshooter check                # check every hero file
@@ -116,9 +118,9 @@ areas that mode needs.
 
 | Build | Mode | Ruleset | Map |
 | --- | --- | --- | --- |
-| `builds/default.yaml` | Team Deathmatch | `standard` | The Undercroft |
-| `builds/ctf.yaml` | Capture the Flag | `capture` | The Long Hall |
-| `builds/koth.yaml` | King of the Hill | `hill` | The Undercroft |
+| `config/builds/default.yaml` | Team Deathmatch | `standard` | The Undercroft |
+| `config/builds/ctf.yaml` | Capture the Flag | `capture` | The Long Hall |
+| `config/builds/koth.yaml` | King of the Hill | `hill` | The Undercroft |
 
 **Capture the Flag.** One flag starts in the middle. Touch it to carry it. It
 drops where you are defeated, and anyone can pick it up; left alone for 20
@@ -138,7 +140,7 @@ defeat adds a second to everyone's respawn time, after 6:00 nobody respawns,
 and at 8:00 the match is a draw.
 
 Every number above is a line in the mode's `ruleset.yaml`
-(`packs/rulesets/capture`, `packs/rulesets/hill`). Both files start with
+(`config/packs/rulesets/capture`, `config/packs/rulesets/hill`). Both files start with
 `extends: standard`, which means "everything not written here is the standard
 ruleset's", so heroes play the same in every mode.
 
@@ -169,13 +171,13 @@ block it. In King of the Hill each bot walks to its own spot on the hill.
 
 | Build | Heroes | How they look |
 | --- | --- | --- |
-| `builds/default.yaml` (and `ctf`, `koth`) | Bolt, Cinder, Shiv, Gravehook, Marrow, Vesper, Barkeep, Tagalong, Tombstone, Sir Block, Brute, Ram | KayKit character models, animated |
-| `builds/original.yaml` | Shooterman, Arso, The Glove, Mr. Wright, Necrotica, L'Hopital, Garden Guardian, Vell Crow, Cold Shoulder, Body Block, Beefy Boi, Bouncer | drawn from their hit shapes |
+| `config/builds/default.yaml` (and `ctf`, `koth`) | Bolt, Cinder, Shiv, Gravehook, Marrow, Vesper, Barkeep, Tagalong, Tombstone, Sir Block, Brute, Ram | KayKit character models, animated |
+| `config/builds/original.yaml` | Shooterman, Arso, The Glove, Mr. Wright, Necrotica, L'Hopital, Garden Guardian, Vell Crow, Cold Shoulder, Body Block, Beefy Boi, Bouncer | drawn from their hit shapes |
 
-    python -m heroshooter play --build builds/original.yaml
+    python -m heroshooter play --build ../config/builds/original.yaml
 
 Each new hero keeps the kit of the original hero in the same role, renamed to
-suit the model. Both sets of hero files live side by side in `packs/heroes`.
+suit the model. Both sets of hero files live side by side in `config/packs/heroes`.
 
 | Role | New hero | Model | Kit from |
 | --- | --- | --- | --- |
@@ -223,16 +225,16 @@ overview and following a hero, and the left and right arrows change hero.
 
 ## What you edit
 
-    builds/default.yaml               the build: ruleset, map, teams, your hero, tweaks
-    packs/heroes/<hero>.yaml          one file per hero
-    packs/heroes/_template.yaml       every key explained
-    packs/heroes/scripts/<name>.py    Python hooks for what YAML cannot express
-    packs/heroes/models/              glTF models, and baked/ (prepared copies for this view)
-    packs/sounds/sounds.yaml          the sound list: every sound name and the file behind it
-    packs/rulesets/standard/          ruleset.yaml (numbers) and standard.py (behaviour)
-    packs/maps/undercroft.yaml        a map drawn as a grid of squares, built from a kit
-    packs/maps/kits/dungeon/kit.yaml  the kit: each piece's model and collision boxes
-    packs/maps/arena.yaml             a plain map: a list of boxes and spawn points
+    config/builds/default.yaml               the build: ruleset, map, teams, your hero, tweaks
+    config/packs/heroes/<hero>.yaml          one file per hero
+    config/packs/heroes/_template.yaml       every key explained
+    config/packs/heroes/scripts/<name>.py    Python hooks for what YAML cannot express
+    config/packs/heroes/models/              glTF models, and baked/ (prepared copies for this view)
+    config/packs/sounds/sounds.yaml          the sound list: every sound name and the file behind it
+    config/packs/rulesets/standard/          ruleset.yaml (numbers) and standard.py (behaviour)
+    config/packs/maps/undercroft.yaml        a map drawn as a grid of squares, built from a kit
+    config/packs/maps/kits/dungeon/kit.yaml  the kit: each piece's model and collision boxes
+    config/packs/maps/arena.yaml             a plain map: a list of boxes and spawn points
 
 Change a file and run again. If something does not fit, loading stops with a
 list of problems, each naming the file and the key.
@@ -290,7 +292,7 @@ The pygame debug view draws on the CPU, so it cannot draw a 6,000-triangle
 character directly. `python -m heroshooter bake` prepares each model once: flat colours
 sampled from the texture, three levels of detail (about 1,400, 600 and 240
 triangles) and the animation clips the hero uses. The baked files are in
-`packs/heroes/models/baked` and are only a cache for this view. Re-baking
+`config/packs/heroes/models/baked` and are only a cache for this view. Re-baking
 needs `pip install fast-simplification`.
 
 The models are from the KayKit Adventurers and Skeletons packs by Kay Lousberg
@@ -316,7 +318,7 @@ Extra props are from the KayKit Dungeon and Halloween packs (CC0).
 
 ## Replays
 
-Every round you play in the Godot view is saved to the `replays` folder when
+Every round you play in the Godot view is saved to the `data/replays` folder when
 it ends (or when you leave). The files are small: a few kilobytes a minute.
 
     python -m heroshooter replay                          # list them
@@ -362,7 +364,7 @@ the same numbers.
 
 Sound follows the same rule as models: the kernel never hears about it. The
 view listens to the events the kernel emits and picks a sound name for each.
-`packs/sounds/sounds.yaml` maps every name to a file, a volume and a pitch.
+`config/packs/sounds/sounds.yaml` maps every name to a file, a volume and a pitch.
 
 - An ability or a deployable can name its sound: `sound: crossbow`. Without
   one, the view guesses from what the ability does (a ray is a shot, a swing
@@ -378,7 +380,7 @@ pitch, not by ear. Run `python -m heroshooter sounds --all` to hear each one
 with its name, and swap any that are wrong for the job.
 
 The files are CC0, from the Superpowers asset packs (Sparklin Labs) and the
-Kenney starter kits. See `packs/sounds/CREDITS.md`.
+Kenney starter kits. See `config/packs/sounds/CREDITS.md`.
 
 ## How the two programs talk
 

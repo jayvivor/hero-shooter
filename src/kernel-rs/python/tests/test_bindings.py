@@ -17,8 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-sys.path.insert(0, str(ROOT))
+SRC = HERE.parents[2]
+ROOT = HERE.parents[3]
+sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
 
 import numpy as np  # noqa: E402
@@ -28,7 +29,7 @@ from heroshooter.packs import create_world, load_build  # noqa: E402
 from heroshooter.replay import take_control  # noqa: E402
 from parity import trace_tick, variant  # noqa: E402
 
-BUILD = ROOT / "builds" / "default.yaml"
+BUILD = ROOT / "config" / "builds" / "default.yaml"
 
 
 def py_state(world):
@@ -120,7 +121,7 @@ def test_drafted_teams_match_python():
 def test_modes_match_python():
     """Capture the flag and king of the hill: the same round, and the same objective, tick for tick."""
     for file, key in (("ctf.yaml", "flag"), ("koth.yaml", "hill")):
-        build = ROOT / "builds" / file
+        build = ROOT / "config" / "builds" / file
         world, _ = create_world(load_build(build), seed=4)
         pack = hs.load(build)
         match = hs.Match(pack, seed=4)
@@ -215,7 +216,7 @@ def test_mistakes_are_explained():
     refused(lambda: match.events(), "events=True")
     refused(lambda: pack.with_teams({"blue": ["bolt"], "red": ["nobody"]}), "nobody")
     refused(lambda: pack.with_teams({"blue": ["bolt"], "green": ["shiv"]}), "green")
-    refused(lambda: hs.load(ROOT / "builds" / "missing.yaml"), "missing.yaml")
+    refused(lambda: hs.load(ROOT / "config" / "builds" / "missing.yaml"), "missing.yaml")
     refused(lambda: hs.Match(pack, players="everyone"), "all")
     match.set_input(2, move_z=1.0, buttons=["primary"])
     match.set_controller(2, "bot")

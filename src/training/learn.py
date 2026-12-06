@@ -25,8 +25,8 @@ game by the same rules.
 
 Run it from anywhere:
 
-    python training/learn.py training/learn.yaml          run, or carry on a run
-    python training/learn.py training/learn.yaml --plan   show the size of the run and stop
+    python src/training/learn.py config/training/learn.yaml          run, or carry on a run
+    python src/training/learn.py config/training/learn.yaml --plan   show the size of the run and stop
 
 Everything that can be changed is in the YAML file.
 
@@ -61,7 +61,7 @@ if multiprocessing.current_process().name == "MainProcess":
 
 
 class RunSettings(Strict):
-    folder: str = "runs/deep"
+    folder: str = "../../data/training/learn/runs/deep"
     builds: List[str] = Field(default_factory=lambda: ["../builds/default.yaml", "../builds/ctf.yaml", "../builds/koth.yaml"], min_length=1)
     seed: int = Field(1, ge=0)
     workers: int = Field(0, ge=0)
@@ -153,10 +153,8 @@ def load_settings(path):
 
 def game_folder(cfg):
     """The folder holding the game's own Python code (needed to save replays), or None."""
-    for project in (Path(cfg.run.builds[0]).parent.parent, Path(__file__).resolve().parents[1]):
-        if (project / "heroshooter").is_dir():
-            return str(project)
-    return None
+    project = Path(__file__).resolve().parents[1]         # src, where heroshooter sits beside this script's folder
+    return str(project) if (project / "heroshooter").is_dir() else None
 
 
 def describe_game(cfg):
@@ -715,7 +713,7 @@ def write_reports(folder, book, players, decisions, hours):
 
 def main():
     parser = argparse.ArgumentParser(description="A ranked ladder of players that learn by deep learning.")
-    parser.add_argument("settings", nargs="?", default=str(Path(__file__).with_name("learn.yaml")), help="the YAML settings file")
+    parser.add_argument("settings", nargs="?", default=str(Path(__file__).resolve().parents[2] / "config" / "training" / "learn.yaml"), help="the YAML settings file")
     parser.add_argument("--plan", action="store_true", help="show how big the run is, then stop")
     args = parser.parse_args()
     cfg = load_settings(args.settings)
@@ -789,8 +787,8 @@ def main():
     replay_builds, project = None, game_folder(cfg)
     if cfg.checkins.replay_every > 0:
         if project is None:
-            raise SystemExit("checkins.replay_every is on, but the game's heroshooter folder was not found beside the builds "
-                             "folder or beside this script's folder. Keep the builds in the game's builds folder, or set "
+            raise SystemExit("checkins.replay_every is on, but the game's heroshooter folder was not found beside this "
+                             "script's folder. Keep training and heroshooter side by side in src, or set "
                              "checkins.replay_every to 0.")
         replay_builds = evolve.prepare_replays(game["shared"])
         (folder / "replays").mkdir(exist_ok=True)

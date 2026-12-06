@@ -12,7 +12,7 @@
 # public image. Docker Hub makes a pushed image public by default; on ghcr.io
 # a new package starts private and has to be switched to public once, in the
 # package's settings on GitHub. What happens inside the pod is in
-# ../entrypoint.py.
+# src/scripts/training/entrypoint.py.
 
 terraform {
   required_version = ">= 1.6"

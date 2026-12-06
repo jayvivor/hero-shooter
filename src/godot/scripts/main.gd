@@ -7,7 +7,7 @@ extends Node3D
 ## your keys and mouse.
 ##
 ## Started on its own it shows a menu: play alone or host (both start a
-## kernel on this machine by running `serve.py` from the folder above this
+## kernel on this machine by running `serve.py` from the project folder, two levels above this
 ## project), or join a kernel running somewhere else by address.
 ##
 ## Coordinates: the kernel uses x east, y up, z north, left-handed. Godot is
@@ -78,7 +78,7 @@ var replay = null                      # set when the server is playing back a s
 var replay_speed := 1.0
 var replay_paused := false
 var got_first_state := false
-var build_file := ""                   # which build to start (a file in builds/); "" means the menu's choice
+var build_file := ""                   # which build to start (a file in config/builds/); "" means the menu's choice
 
 # testing aids, set from the command line after `--`
 var shot_path := ""
@@ -240,7 +240,8 @@ func _connect() -> void:
 func _start_server() -> bool:
 	## Start the Python kernel ourselves. Returns false when there is nothing left to try.
 	var project := ProjectSettings.globalize_path("res://").trim_suffix("/")
-	var script := project.get_base_dir().path_join("serve.py")
+	var root := project.get_base_dir().get_base_dir()    # the project folder: src/godot is two levels in
+	var script := root.path_join("serve.py")
 	if not FileAccess.file_exists(script):
 		return false
 	while candidate < python_candidates.size():
@@ -249,7 +250,7 @@ func _start_server() -> bool:
 		var args := [script, "--port", str(port), "--exit-when-view-leaves", "--lobby"]
 		var build := build_file if build_file != "" else menu.build_file()
 		if build != "":
-			args.append_array(["--build", project.get_base_dir().path_join("builds").path_join(build)])
+			args.append_array(["--build", root.path_join("config").path_join("builds").path_join(build)])
 		if open_to_others:
 			args.append("--open")                  # accept views from other machines
 		var pid := OS.create_process(exe, args)
@@ -394,7 +395,7 @@ func _on_hello(msg: Dictionary) -> void:
 	# right when the server is on this machine; otherwise use the packs beside this project.
 	pack_root = str(msg["pack_root"])
 	if not DirAccess.dir_exists_absolute(pack_root):
-		pack_root = ProjectSettings.globalize_path("res://").trim_suffix("/").get_base_dir().path_join("packs")
+		pack_root = ProjectSettings.globalize_path("res://").trim_suffix("/").get_base_dir().get_base_dir().path_join("config").path_join("packs")
 	players = msg.get("players", {})
 	menu.visible = false
 	hud.visible = true

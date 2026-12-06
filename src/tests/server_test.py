@@ -9,8 +9,9 @@ import sys
 import threading
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+SRC = Path(__file__).resolve().parent.parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
 
 import tempfile                                     # noqa: E402
 
@@ -29,15 +30,15 @@ def read_hello(f):
 
 def main():
     # the grid map: both teams must get the same map
-    m = load_map(ROOT / "packs" / "maps" / "undercroft.yaml")
+    m = load_map(ROOT / "config" / "packs" / "maps" / "undercroft.yaml")
     assert len(m["spawns"]["blue"]) == 6 and len(m["spawns"]["red"]) == 6
     boxes = sorted((round(s["at"][0], 2), round(s["at"][2], 2), s["size"]) for s in m["solids"])
     turned = sorted((round(-s["at"][0], 2), round(-s["at"][2], 2), s["size"]) for s in m["solids"])
     assert boxes == turned, "the map is not the same from both ends"
-    assert all((ROOT / "packs" / s["model"]).exists() for s in m["scenery"] if "model" in s)
+    assert all((ROOT / "config" / "packs" / s["model"]).exists() for s in m["scenery"] if "model" in s)
     print(f"map ok: {len(m['solids'])} solids, {len(m['scenery'])} pieces, the same from both ends")
 
-    pack = load_build(ROOT / "builds" / "default.yaml")
+    pack = load_build(ROOT / "config" / "builds" / "default.yaml")
     replays = Path(tempfile.mkdtemp())
     server = Server(pack, seed=1, player="bolt", port=0, exit_when_client_leaves=True, log=lambda *_: None,
                     record_to=replays)

@@ -6,5 +6,7 @@ data/*
 infra/*.tfvars
 infra/**/backend.tf
 
-# Preserve deafaults and examples
-!config/sample/*
+# Preserve defaults and examples. The folder has to be let back in before its
+# files can be: git does not look inside a folder it is ignoring.
+!config/sample/
+!config/sample/**

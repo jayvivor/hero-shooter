@@ -7,7 +7,7 @@ what it presses. It is the shape a training loop has, with nothing learned:
 
 Run from the project folder:
 
-    python kernel-rs/python/examples/random_agents.py
+    python src/kernel-rs/python/examples/random_agents.py
 """
 import time
 from pathlib import Path
@@ -16,11 +16,11 @@ import numpy as np
 
 import hskernel as hs
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 DECIDE_EVERY = 6          # ticks between decisions: 10 decisions a second at 60 ticks a second
 
 # Every hero file is loaded once; any of them can then be put on a team.
-pack = hs.load(ROOT / "builds" / "default.yaml", all_heroes=True)
+pack = hs.load(ROOT / "config" / "builds" / "default.yaml", all_heroes=True)
 roles = pack.roles
 print("roles:", {role: len(ids) for role, ids in roles.items()})
 

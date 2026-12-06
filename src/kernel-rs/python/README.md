@@ -17,7 +17,7 @@ Run that again after changing anything under `kernel-rs`. NumPy is needed for
 ```python
 import hskernel as hs
 
-pack = hs.load("builds/default.yaml")
+pack = hs.load("config/builds/default.yaml")
 print(hs.play(pack, seed=1))               # a whole match of bots: winner, scores, ticks, stats
 ```
 
@@ -36,7 +36,7 @@ print(match.winner, match.scores)
 Teams chosen at run time (a draft):
 
 ```python
-everything = hs.load("builds/default.yaml", all_heroes=True)   # reads every hero file once
+everything = hs.load("config/builds/default.yaml", all_heroes=True)   # reads every hero file once
 print(everything.roles)                                         # {"dps": [...], "healer": [...], "tank": [...]}
 pack = everything.with_teams({"blue": ["bolt", "vesper", "ram"], "red": ["bolt", "marrow", "brute"]})
 match = hs.Match(pack, seed=2)
@@ -101,7 +101,7 @@ A `Pack` can be shared between threads. A `Match` belongs to one thread at a tim
 
 ## Tests
 
-    python kernel-rs/python/tests/test_bindings.py
+    python src/kernel-rs/python/tests/test_bindings.py
 
 Three of them step this module and the Python kernel side by side and compare
 every tick as exact bit patterns: a round of bots, a match where all twelve

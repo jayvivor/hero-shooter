@@ -138,9 +138,9 @@ func _build_menu() -> Control:
 
 
 func _find_builds() -> Array:
-	## Every build file in the builds folder beside this project, as [file, name].
+	## Every build file in the project's config/builds folder, as [file, name].
 	## The default build comes first. Drop a new build file in and it shows up here.
-	var folder := ProjectSettings.globalize_path("res://").trim_suffix("/").get_base_dir().path_join("builds")
+	var folder := ProjectSettings.globalize_path("res://").trim_suffix("/").get_base_dir().get_base_dir().path_join("config").path_join("builds")
 	var found := []
 	var dir := DirAccess.open(folder)
 	if dir == null:
