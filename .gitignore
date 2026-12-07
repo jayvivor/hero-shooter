@@ -11,3 +11,7 @@ infra/**/backend.tf
 __pycache__/
 *.pyc
 *.env
+# written beside the code when a run is started by src/scripts/training/entrypoint.py
+.run.*.yaml
+.kernel_hash
+.image_commit

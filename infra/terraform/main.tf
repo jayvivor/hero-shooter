@@ -1,17 +1,21 @@
 # One rented RunPod pod with a graphics card that trains.
 #
 #   export RUNPOD_API_KEY=...            (RunPod console > Settings > API Keys)
-#   docker login                         (Docker Hub, or whichever registry `image` names)
 #   terraform init
 #   terraform apply -var image=docker.io/YOU/hero-train:v1
 #   terraform apply -var image=... -var running=false     stop it, keep its storage
 #   terraform destroy -var image=...                      remove everything, including the run on the pod
 #
-# The image is built on this computer from your local copy of the project, so
-# it includes the game content that git leaves out, and it is pushed as a
-# public image. Docker Hub makes a pushed image public by default; on ghcr.io
-# a new package starts private and has to be switched to public once, in the
-# package's settings on GitHub. What happens inside the pod is in
+# This makes the pod and its storage and nothing else. The image is built and
+# pushed separately (docker buildx bake train --push; see docker-bake.hcl), and
+# it must be public: RunPod pulls it without a login. Docker Hub makes a pushed
+# image public by default; on ghcr.io a new package starts private and has to
+# be switched to public once, in the package's settings on GitHub.
+#
+# Which run the pod plays, with what settings and code, is not decided here
+# either. `script`, `settings` and `run_name` are only what a new pod does
+# until it is told otherwise through the bucket, by
+# src/scripts/training/control.py. What happens inside the pod is in
 # src/scripts/training/entrypoint.py.
 
 terraform {
@@ -46,25 +50,6 @@ locals {
   )
 }
 
-# ------------------------------------------------------------------ the image
-
-resource "terraform_data" "image" {
-  count = var.build_image ? 1 : 0
-
-  triggers_replace = {
-    image = var.image # a new tag builds and pushes again
-  }
-
-  provisioner "local-exec" {
-    working_dir = var.project_dir
-    command     = "docker build --platform linux/amd64 -f train.Dockerfile -t ${var.image} ."
-  }
-
-  provisioner "local-exec" {
-    command = "docker push ${var.image}"
-  }
-}
-
 # -------------------------------------------------------- where the run is kept
 
 resource "runpod_network_volume" "runs" {
@@ -97,6 +82,4 @@ resource "runpod_pod" "trainer" {
 
   env           = local.env
   desired_state = var.running ? "RUNNING" : "EXITED"
-
-  depends_on = [terraform_data.image]
 }

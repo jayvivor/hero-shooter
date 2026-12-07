@@ -36,5 +36,5 @@ output "ssh" {
 
 output "copy_results" {
   description = "Copy the run to this computer."
-  value       = local.ssh_host == null ? "not running yet; run terraform apply -refresh-only once it is" : "scp -r -P ${local.ssh_port} ${local.ssh_user}@${local.ssh_host}:/workspace/runs/${var.run_name} ${var.project_dir}/data/training/learn/runs/"
+  value       = local.ssh_host == null ? "not running yet; run terraform apply -refresh-only once it is" : "scp -r -P ${local.ssh_port} ${local.ssh_user}@${local.ssh_host}:/workspace/runs/${var.run_name} ../../data/training/learn/runs/"
 }

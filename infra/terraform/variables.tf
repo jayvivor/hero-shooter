@@ -1,18 +1,6 @@
 variable "image" {
-  description = "Where the container image is pushed and pulled from, with a tag, e.g. docker.io/yourname/hero-train:v1. It must be public: RunPod pulls it without a login. Use a new tag whenever the code or settings change, or the pod keeps the image it already has."
+  description = "The container image the pod runs, with a tag, e.g. docker.io/yourname/hero-train:v1. Build and push it first with `docker buildx bake train --push` (docker-bake.hcl). It must be public: RunPod pulls it without a login. Use a new tag when the image changes, or the pod keeps the one it already has."
   type        = string
-}
-
-variable "build_image" {
-  description = "Build the image on this computer and push it before the pod is made. Needs Docker running and `docker login` done for the registry."
-  type        = bool
-  default     = true
-}
-
-variable "project_dir" {
-  description = "Your local copy of the project (the folder holding train.Dockerfile), which the image is built from."
-  type        = string
-  default     = "../.."
 }
 
 variable "running" {
@@ -64,25 +52,25 @@ variable "disk_gb" {
 }
 
 variable "script" {
-  description = "The training script to run, as a path inside the project."
+  description = "The training script a new pod runs until it is told otherwise through the bucket, as a path inside the project."
   type        = string
   default     = "src/training/learn.py"
 }
 
 variable "settings" {
-  description = "Its settings file, as a path inside the project."
+  description = "The settings a new pod starts from when the bucket has none for the run, as a path inside the image."
   type        = string
   default     = "config/training/learn.yaml"
 }
 
 variable "run_name" {
-  description = "A name for this run. It is kept in /workspace/runs/<run_name> on the pod; a pod started with the same name and storage carries the run on."
+  description = "The run a new pod plays until it is told otherwise through the bucket. Runs are kept in /workspace/runs/<name> on the pod and under the same name in the bucket."
   type        = string
   default     = "deep"
 }
 
 variable "stop_when_done" {
-  description = "Stop the pod when the training script ends, whether it finished or failed, so it stops costing money."
+  description = "Stop the pod when a run ends by itself, so it stops costing money. (A run that fails in its first ten minutes leaves the pod on, so its settings can be put right; a pod with nothing running stops itself after an hour.)"
   type        = bool
   default     = true
 }

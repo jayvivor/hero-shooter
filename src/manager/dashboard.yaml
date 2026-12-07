@@ -1,0 +1,92 @@
+# What the dashboard draws. Edit this file and reload the page; nothing else
+# needs to change.
+#
+# tiles: single numbers, each the last value of a column.
+#   table: progress, players or modes     column: the column     label: what to call it
+#   decimals: digits after the point (default 0)     scale: multiply by this first (100 for a share shown as %)
+#   unit: text after the number
+#
+# panels: charts, in order. Every panel plots `y` against `x` from one table.
+#   split: a column to split the rows by, one small chart per value, all on
+#          the same scale (label for players, game_mode for maps). Left out:
+#          one chart of the whole table.
+#   smooth: average each point with this many before it (1 = as recorded)
+#   range: [lowest, highest] for the y axis; left out, it fits the data
+#   line: a level to mark across every chart, e.g. 0.5 for an even win share
+#   decimals: digits after the point in the numbers shown
+#   note: a line of text under the title
+#   require: a column that must not be 0 or empty for a row to count (matches,
+#            so a report made before any match had ended is left out)
+
+tiles:
+  - {table: progress, column: update, label: Update}
+  - {table: progress, column: matches_so_far, label: Matches}
+  - {table: progress, column: hours, label: Hours, decimals: 1}
+  - {table: progress, column: average_seconds, label: Match length, unit: s}
+  - {table: progress, column: draw_share, label: Draws, scale: 100, decimals: 1, unit: "%"}
+  - {table: progress, column: decisions_per_second, label: Decisions a second}
+
+panels:
+  - title: Win share
+    note: Wins out of matches that had a winner. 0.5 is even.
+    table: players
+    x: update
+    y: win_share
+    split: label
+    require: matches
+    smooth: 5
+    range: [0, 1]
+    line: 0.5
+    decimals: 2
+
+  - title: Hill reward per match
+    note: What the hill paid each player, on top of the win or loss.
+    table: players
+    x: update
+    y: hill_reward_per_match
+    split: label
+    require: matches
+    smooth: 5
+    line: 0
+    decimals: 2
+
+  - title: Kills per match
+    table: players
+    x: update
+    y: elims_per_match
+    split: label
+    require: matches
+    smooth: 5
+    decimals: 2
+
+  - title: Damage per match
+    table: players
+    x: update
+    y: damage_per_match
+    split: label
+    require: matches
+    smooth: 5
+
+  - title: Randomness
+    note: How undecided each player's choices are. It falls as a player settles on something.
+    table: players
+    x: update
+    y: entropy
+    split: label
+    require: matches
+    smooth: 5
+    decimals: 2
+
+  - title: Match length
+    note: Seconds, across all maps.
+    table: progress
+    x: update
+    y: average_seconds
+    smooth: 5
+
+  - title: Match length by map
+    table: modes
+    x: update
+    y: average_seconds
+    split: game_mode
+    smooth: 10

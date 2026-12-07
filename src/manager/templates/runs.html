@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Runs · Training manager{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>The pod</h2>
+    <div class="buttons">
+      <button id="sync" title="Copy the run to the bucket now">Copy to bucket</button>
+      <button id="restart" title="Save, then start again with the same settings. New commits on the run's branch are picked up.">Restart run</button>
+      <button id="stop" title="Save and stop the run. The pod stays on.">Stop run</button>
+      <button id="off" class="danger" title="Save, copy to the bucket, then stop the pod">Stop run and pod</button>
+      <span class="gap"></span>
+      <button id="pod-on" title="Turn a stopped pod back on. It resumes what was last asked.">Pod on</button>
+      <button id="pod-off" class="danger" title="Stop the pod at once, without waiting for a save">Pod off now</button>
+    </div>
+  </div>
+  <dl id="status" class="facts"></dl>
+  <p id="status-note" class="note" hidden></p>
+  <pre id="status-log" class="log" hidden></pre>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>A run and its settings</h2>
+  </div>
+  <div class="row">
+    <label>Run
+      <select id="run"></select>
+    </label>
+    <label>or a new run
+      <input id="new-run" placeholder="name, e.g. koth-v4" autocomplete="off">
+    </label>
+    <label>settings copied from
+      <select id="copy-from"></select>
+    </label>
+    <label>Code
+      <input id="code" value="image" title="image, or a branch, tag or commit of the repository" autocomplete="off">
+    </label>
+  </div>
+  <p id="settings-origin" class="note"></p>
+  <textarea id="settings" spellcheck="false" rows="26" placeholder="Choose a run, or name a new one and pick what to copy its settings from."></textarea>
+  <div class="buttons">
+    <button id="start" class="primary">Save settings and start</button>
+    <span class="note">A run that is already going saves, restarts with these settings, and carries on.</span>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/runs.js') }}"></script>
+{% endblock %}

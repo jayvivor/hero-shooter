@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Training manager{% endblock %}
+{% block content %}
+<section class="filters">
+  <label>Run <select id="run"></select></label>
+  <label>From update <input id="from" type="number" min="0" placeholder="first"></label>
+  <label>to <input id="to" type="number" min="0" placeholder="latest"></label>
+  <button id="refresh">Refresh</button>
+  <label class="check"><input id="auto" type="checkbox" checked> every minute</label>
+  <span id="loaded" class="note"></span>
+</section>
+<section id="tiles" class="tiles"></section>
+<div id="panels"></div>
+<div id="tip" class="tip" hidden></div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}

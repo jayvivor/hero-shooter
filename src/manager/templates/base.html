@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Training manager{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/manager.css') }}">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Training manager</span>
+    <nav>
+      <a href="{{ url_for('runs_page') }}" class="{{ 'here' if page == 'runs' }}">Runs</a>
+      <a href="{{ url_for('dashboard_page') }}" class="{{ 'here' if page == 'dashboard' }}">Dashboard</a>
+      <a href="{{ url_for('replays_page') }}" class="{{ 'here' if page == 'replays' }}">Replays</a>
+    </nav>
+    <span id="pod-chip" class="chip" title="What the pod last reported">pod: …</span>
+  </header>
+  <main>
+    <div id="message" class="message" hidden></div>
+    {% block content %}{% endblock %}
+  </main>
+  <script src="{{ url_for('static', filename='js/common.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
