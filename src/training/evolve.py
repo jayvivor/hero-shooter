@@ -16,7 +16,8 @@ good move was. The only thing that counts is whether its team won.
     match      played in the Rust kernel through hskernel.
     ladder     a win adds a fixed amount of rating, a loss takes it away.
     evolution  within each variant, the agents with the worst record are
-               replaced by nudged copies of the ones with the best.
+               replaced by children of the ones with the best: a copy of one
+               survivor, or (with `crossover`) a mix of two, then nudged.
     check-ins  each generation, the best and the worst agent on the whole
                ladder have their weights kept and one of their matches saved
                as a replay the game can play back.
@@ -30,15 +31,21 @@ Run it from anywhere:
 
 Everything that can be changed is in the YAML file.
 
-Needs: hskernel, numpy, pyyaml and pydantic (version 2).
+Needs: hskernel, hssenses, numpy, pyyaml and pydantic (version 2).
 """
+import os
+import multiprocessing
+
+if __name__ == "__main__" or multiprocessing.current_process().name != "MainProcess":
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(name, "1")    # before numpy loads: every worker is already a process of its own
+
 import argparse
 import csv
 import gzip
 import itertools
 import json
 import math
-import os
 import struct
 import sys
 import time
@@ -52,6 +59,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import hskernel as hs
+import hssenses
 
 class Strict(BaseModel):
     """A group of settings. A key the script does not know is an error."""
@@ -96,7 +104,10 @@ class LadderSettings(Strict):
 class EvolutionSettings(Strict):
     survivors: float = Field(0.5, gt=0, le=1)
     mutation: float = Field(0.02, ge=0)
-    select_by: Literal["record", "rating"] = "record"
+    mutation_scale: Literal["relative", "absolute"] = "relative"
+    crossover: float = Field(0.5, ge=0, le=1)
+    select_by: Literal["record", "rating", "skill"] = "record"
+    skill_prior: float = Field(1.0, gt=0)
     child_rating: Literal["parent", "start"] = "parent"
 
 
@@ -110,7 +121,7 @@ class NetworkSettings(Strict):
     memory: int = Field(64, ge=1)
     hero_vector: int = Field(4, ge=0)
     thing_vector: int = Field(4, ge=0)
-    thing_kinds: int = Field(16, ge=1)
+    thing_kinds: int = Field(0, ge=0)
     initial_scale: float = Field(1.0, gt=0)
 
 
@@ -127,6 +138,7 @@ class SenseSettings(Strict):
     hearing: bool = True
     hearing_distance: float = Field(25, gt=0)
     turn_speed: float = Field(6.0, gt=0)
+    look: Literal["point", "nudge"] = "point"
 
 
 class CheckinSettings(Strict):
@@ -422,15 +434,25 @@ def composition_text(heroes, roster):
 MARKERS = 3            # objective markers an agent can be shown: the flag or hill, its own goal, the enemy's goal
 MARKER_SIZE = 5        # shown, sine and cosine of the direction to it, distance, whether the agent is at it
 FLAG_SENSES = 7        # home, dropped, away, carried by us, carried by them, capture progress, time until it is back
-HILL_SENSES = 11       # ours, theirs, we are claiming, they are claiming, claim progress, our meter, their meter,
-                       # securing progress, overtime, sudden death, respawn penalty
+HILL_SENSES = 13       # ours, theirs, we are claiming, they are claiming, claim progress, our meter, their meter,
+                       # securing progress, overtime, sudden death, respawn penalty,
+                       # and the share of the time left before overtime and before sudden death
 
 
 def describe_modes(cfg, packs, teams):
     """What a match in each game mode needs to know that is fixed for the
     whole run: its build, its limits, where its objective is, and which of
-    the objective senses mean something in it (the mask)."""
-    count = len(packs)
+    the objective senses mean something in it (the mask).
+
+    Agents are told which kind of game they are playing (deathmatch, flag,
+    hill), not which build: several builds of one mode on different maps
+    share one sense, so an agent cannot tell the maps apart by it."""
+    kinds = []
+    for build, pack in zip(cfg.run.builds, packs):
+        kind = pack.mode or Path(build).stem
+        if kind not in kinds:
+            kinds.append(kind)
+    count = len(kinds)
     size = count + MARKERS * MARKER_SIZE + FLAG_SENSES + HILL_SENSES
     flag_at, hill_at = count + MARKERS * MARKER_SIZE, count + MARKERS * MARKER_SIZE + FLAG_SENSES
     modes, seen = [], {}
@@ -441,8 +463,9 @@ def describe_modes(cfg, packs, teams):
             name = name + ":" + Path(build).stem          # two builds of one mode are told apart by their file
         zones, numbers = pack.zones, pack.mode_settings
         mask = [0.0] * size
-        mask[:count] = [1.0] * count                      # every mode is told which mode it is
-        mode = {"name": name, "index": index, "build": build, "kind": "none", "map": pack.map,
+        mask[:count] = [1.0] * count                      # every match is told which kind of game it is
+        mode = {"name": name, "index": index, "slot": kinds.index(pack.mode or Path(build).stem), "build": build,
+                "kind": "none", "map": pack.map,
                 "round_time": pack.round_time, "score_to_win": pack.score_to_win}
         if pack.mode == "capture_the_flag":
             goals = {teams.index(z["team"]): (z["at"][0], z["at"][1], z["radius"]) for z in zones
@@ -459,10 +482,22 @@ def describe_modes(cfg, packs, teams):
             mask[count:count + MARKER_SIZE] = [1.0] * MARKER_SIZE
             mask[hill_at:hill_at + HILL_SENSES] = [1.0] * HILL_SENSES
             mode.update(kind="hill", hill=(hill[0]["at"][0], hill[0]["at"][1], hill[0]["radius"]),
-                        transfer_time=max(float(numbers["transfer_time"]), 1e-6))
+                        transfer_time=max(float(numbers["transfer_time"]), 1e-6),
+                        soft_limit=max(float(numbers["soft_limit"]), 1e-6), firm_limit=max(float(numbers["firm_limit"]), 1e-6))
         mode["mask"] = mask
         modes.append(mode)
     return modes, size
+
+
+def deployable_kinds(packs):
+    """Every kind of deployable the loaded heroes can make, by name, in a
+    fixed order. A deployable's kind is its position in this list; anything
+    not in it (none should be) shares the one extra kind after the end."""
+    names = set()
+    for pack in packs:
+        for entities in hssenses.Scene(pack.build).entities:
+            names.update(entities)
+    return sorted(names)
 
 
 def build_spec(cfg, packs, roster):
@@ -477,6 +512,11 @@ def build_spec(cfg, packs, roster):
     statuses = [col[name] for name in columns if name.startswith("status_")]
     actions = 4 + len(hs.BUTTONS)
     hero_vec, thing_vec = int(net.hero_vector), int(net.thing_vector)
+    kind_names = deployable_kinds(packs)
+    thing_kinds = int(net.thing_kinds) or len(kind_names) + 1
+    if thing_kinds < len(kind_names) + 1:
+        raise SystemExit(f"network.thing_kinds is {thing_kinds}, but the heroes make {len(kind_names)} kinds of deployable "
+                         f"(plus one for anything else): set it to at least {len(kind_names) + 1}, or to 0 for exactly that")
 
     half = (int(senses.wall_rays) - 1) // 2
     if half > 0:
@@ -502,7 +542,7 @@ def build_spec(cfg, packs, roster):
     encoder, memory = int(net.encoder), int(net.memory)
     layout, at = [], 0
     for name, shape in [("hero_vectors", (len(roster["heroes"]), hero_vec)),
-                        ("thing_vectors", (int(net.thing_kinds), thing_vec)),
+                        ("thing_vectors", (thing_kinds, thing_vec)),
                         ("in_w", (total, encoder)), ("in_b", (encoder,)),
                         ("z_w", (encoder + memory, memory)), ("z_b", (memory,)),
                         ("r_w", (encoder + memory, memory)), ("r_b", (memory,)),
@@ -517,6 +557,10 @@ def build_spec(cfg, packs, roster):
         "senses": total, "memory": memory, "layout": layout, "parameters": at, "teams": teams,
         "events": bool(senses.hit_direction or senses.hearing),
         "tick_rate": pack.tick_rate, "modes": modes, "objective": objective,
+        "thing_kinds": thing_kinds, "thing_kind": {name: k for k, name in enumerate(kind_names)},
+        # where two of an agent's own senses sit in its row: whether it is alive, and whether play is on
+        "alive_col": hero_vec + len(resources) + own_pools + len(cooldowns) + len(statuses),
+        "playing_col": me + 3,
     }
 
 
@@ -529,6 +573,25 @@ def random_weights(spec, count, rng, scale):
         spread = 0.5 if name.endswith("_vectors") else scale / math.sqrt(shape[0])
         out[:, at:at + size] = rng.standard_normal((count, size), dtype=np.float32) * spread
     return out
+
+
+def mutation_scale(spec, cfg):
+    """How big a nudge each number gets, per unit of `mutation`. Relative:
+    the spread each group of numbers started with, so every part of the
+    network is nudged by the same share of its own size (a bias by the size
+    of its layer's weights). Absolute: 1 for every number."""
+    scale = np.ones(spec["parameters"], dtype=np.float32)
+    if cfg.evolution.mutation_scale == "absolute":
+        return scale
+    spread = {}
+    for name, shape, at, size in spec["layout"]:
+        if name.endswith("_vectors"):
+            spread[name] = 0.5
+        elif not name.endswith("_b"):
+            spread[name] = float(cfg.network.initial_scale) / math.sqrt(max(1, shape[0]))
+    for name, shape, at, size in spec["layout"]:
+        scale[at:at + size] = spread[name] if name in spread else spread[name[:-2] + "_w"]
+    return scale
 
 
 def unpack(block, spec):
@@ -573,16 +636,16 @@ def nearest_slots(features, mask, distance, slots):
     return out.reshape(n, slots * width)
 
 
-def sense_things(match, cfg, spec, thing_vectors, pos, yaw, pitch, alive, team, half_wide, half_tall):
+def sense_things(things, view, cfg, spec, thing_vectors, pos, yaw, pitch, alive, team, half_wide, half_tall):
     """The nearest deployables on each agent's screen: whose side, where, what kind."""
     senses = cfg.senses
     slots, n = int(senses.thing_slots), pos.shape[0]
-    things = match.things() if slots > 0 else []
-    if not things:
+    if slots == 0 or not things:
         return np.zeros((n, slots * spec["per_thing"]))
     where = np.array([t["pos"] for t in things], dtype=np.float64)
     side_index = np.array([spec["teams"].index(t["team"]) if t["team"] in spec["teams"] else -1 for t in things])
-    kinds = np.array([zlib.crc32(t["name"].encode("utf-8")) % int(cfg.network.thing_kinds) for t in things])
+    other = spec["thing_kinds"] - 1
+    kinds = np.array([spec["thing_kind"].get(t["name"], other) for t in things])
     eye = pos + np.array([0.0, 1.5, 0.0])
     delta = where[None, :, :] - eye[:, None, :]
     flat = np.hypot(delta[:, :, 0], delta[:, :, 2])
@@ -590,12 +653,12 @@ def sense_things(match, cfg, spec, thing_vectors, pos, yaw, pitch, alive, team, 
     bearing = wrap_angle(np.arctan2(delta[:, :, 0], delta[:, :, 2]) - yaw[:, None])
     elevation = np.arctan2(delta[:, :, 1], flat) - pitch[:, None]
     seen = alive[:, None] & (np.abs(bearing) <= half_wide) & (np.abs(elevation) <= half_tall) & (distance <= 2.0 * senses.wall_distance)
-    for i, t in zip(*np.nonzero(seen)):                # a wall in the way hides it
-        if distance[i, t] > 0.5:
-            origin = (float(eye[i, 0]), float(eye[i, 1]), float(eye[i, 2]))
-            toward = (float(delta[i, t, 0]), float(delta[i, t, 1]), float(delta[i, t, 2]))
-            if match.raycast(origin, toward, float(distance[i, t]) - 0.3) is not None:
-                seen[i, t] = False
+    check = seen & (distance > 0.5)                    # a wall in the way hides it
+    if check.any():
+        i, t = np.nonzero(check)
+        hidden = view.blocked([tuple(v) for v in eye[i].tolist()], [tuple(v) for v in delta[i, t].tolist()],
+                               (distance[i, t] - 0.3).tolist())
+        seen[i[hidden > 0], t[hidden > 0]] = False
     side = np.where(side_index[None, :] == team[:, None], 1.0, -1.0)
     features = np.concatenate([
         np.ones((n, len(things), 1)), side[:, :, None],
@@ -628,13 +691,13 @@ def sense_objective(match, spec, mode, pos, yaw, team):
     this match's mode is left at zero by the mode's mask, so one network can
     play every mode.
     """
-    modes, n = spec["modes"], pos.shape[0]
-    count = len(modes)
+    n = pos.shape[0]
+    count = spec["objective"] - MARKERS * MARKER_SIZE - FLAG_SENSES - HILL_SENSES     # one per kind of game
     markers = count
     flag_at = count + MARKERS * MARKER_SIZE
     hill_at = flag_at + FLAG_SENSES
     out = np.zeros((n, spec["objective"]))
-    out[:, mode["index"]] = 1.0
+    out[:, mode["slot"]] = 1.0
     state = match.objective()
     if mode["kind"] == "flag":
         flag = state["flag"]
@@ -677,10 +740,12 @@ def sense_objective(match, spec, mode, pos, yaw, team):
         out[:, hill_at + 8] = hill["stage"] in ("soft", "firm")
         out[:, hill_at + 9] = hill["stage"] == "firm"
         out[:, hill_at + 10] = min(hill["penalty"] / 10.0, 1.0)
+        out[:, hill_at + 11] = min(max(mode["soft_limit"] - match.time, 0.0) / mode["soft_limit"], 1.0)   # the clock a player sees
+        out[:, hill_at + 12] = min(max(mode["firm_limit"] - match.time, 0.0) / mode["firm_limit"], 1.0)
     return out * np.asarray(mode["mask"])
 
 
-def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool_seats):
+def build_senses(match, scene, cfg, spec, mode, net, last_action, hit_from, noisy, pool_seats):
     """What each agent has to go on this decision: one row of numbers per seat.
 
     An agent knows its own state (including pools only its hero has, such as a
@@ -689,6 +754,8 @@ def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool
     what is on its screen:
     heroes and deployables inside its field of view with no wall in the way,
     and the distance to walls across that view. Everything else is absent.
+    `scene` is the hssenses.Scene for this match's build: it answers which
+    walls are in the way.
     Returns the rows and each hero's current yaw and pitch.
     """
     senses, c = cfg.senses, spec["col"]
@@ -705,6 +772,9 @@ def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool
     half_wide = math.radians(senses.view_degrees) / 2.0
     half_tall = math.radians(senses.view_degrees_vertical) / 2.0
     hero_vectors = net["hero_vectors"]
+    things = match.things()
+    view = scene.view(things, hero.tolist())               # the walls right now, deployed ones included
+    places = [tuple(v) for v in pos.tolist()]
 
     # ---- where everyone is, from each agent's point of view (observer i, target j)
     delta = pos[None, :, :] - pos[:, None, :]
@@ -712,8 +782,8 @@ def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool
     distance = np.sqrt(flat ** 2 + delta[:, :, 1] ** 2)
     bearing = wrap_angle(np.arctan2(delta[:, :, 0], delta[:, :, 2]) - yaw[:, None])
     elevation = np.arctan2(delta[:, :, 1], flat) - pitch[:, None]
-    clear = match.visibility() > 0
-    on_screen = alive[:, None] & alive[None, :] & clear & (np.abs(bearing) <= half_wide) & (np.abs(elevation) <= half_tall)
+    in_view = alive[:, None] & alive[None, :] & (np.abs(bearing) <= half_wide) & (np.abs(elevation) <= half_tall)
+    on_screen = in_view & (view.visibility(places, in_view) > 0)     # walls are checked only where they could matter
     np.fill_diagonal(on_screen, False)
     same_team = team[:, None] == team[None, :]
 
@@ -762,8 +832,8 @@ def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool
     parts.append(sense_objective(match, spec, mode, pos, yaw, team))
 
     # ---- walls across the view
-    rays = np.array([match.lidar(i, spec["ring"], float(senses.wall_distance)) for i in range(n)])
-    parts.append(rays[:, spec["ray_cols"]] / senses.wall_distance)
+    rays = view.lidar(places, yaw.tolist(), spec["ring"], spec["ray_cols"], float(senses.wall_distance))
+    parts.append(rays / senses.wall_distance)
 
     # ---- which way damage just came from, and the nearest thing heard off screen
     if senses.hit_direction:
@@ -798,7 +868,7 @@ def build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool
     parts.append(nearest_slots(pair, on_screen & ~same_team, distance, spec["enemies"]))
 
     # ---- deployables on screen
-    parts.append(sense_things(match, cfg, spec, net["thing_vectors"], pos, yaw, pitch, alive, team, half_wide, half_tall))
+    parts.append(sense_things(things, view, cfg, spec, net["thing_vectors"], pos, yaw, pitch, alive, team, half_wide, half_tall))
 
     out = np.concatenate([np.asarray(p, dtype=np.float32) for p in parts], axis=1)
     if out.shape[1] != spec["senses"]:
@@ -814,9 +884,32 @@ def worker_setup(cfg, spec, variants, agent_variant, weights_path, agent_count):
     roster = describe_roster(packs[0])
     WORKER.update(
         cfg=cfg, spec=spec, variants=variants, agent_variant=agent_variant, packs=packs, roster=roster,
+        scenes=[hssenses.Scene(build) for build in cfg.run.builds],
         slots=role_slots(cfg, roster),
         weights=np.memmap(weights_path, dtype=np.float32, mode="r", shape=(agent_count, spec["parameters"])),
     )
+
+
+LOOK_LIMIT = 1.4              # how far up or down a view can tilt, radians
+
+
+def look_height(amount, pitch, turn, cfg):
+    """Where a view tilts to this decision. `amount` is the up/down choice, -1..1.
+
+    point (senses.look): the choice is a height to look at. 0 is level, 1 and
+    -1 are as far up and down as a view goes, and the view swings there no
+    faster than it can turn. Small amounts stay close to level (a quarter of
+    the way out is about 5 degrees, half way about 18, three quarters about
+    40), so a player that has not learned where to look still keeps level
+    ground on its screen most of the time.
+
+    nudge: the choice tilts the view up or down from where it is, as turning
+    does. Tilts add up, so a small steady leaning ends against the limit.
+    """
+    if cfg.senses.look == "nudge":
+        return np.clip(pitch + amount * turn, -LOOK_LIMIT, LOOK_LIMIT)
+    wanted = LOOK_LIMIT * (0.25 * amount + 0.75 * amount ** 3)
+    return pitch + np.clip(wanted - pitch, -turn, turn)
 
 
 def round_inputs(inputs):
@@ -918,7 +1011,7 @@ def play_lobby(task, record=None):
                         hit_from[victim] = source
                 elif kind in ("ray", "burst", "ability_used") and event["hero"] is not None:
                     noisy[event["hero"]] = True
-        senses, yaw, pitch = build_senses(match, cfg, spec, mode, net, last_action, hit_from, noisy, pool_seats)
+        senses, yaw, pitch = build_senses(match, WORKER["scenes"][mode_index], cfg, spec, mode, net, last_action, hit_from, noisy, pool_seats)
         out, memory = think(net, senses, memory)
         moves = np.tanh(out[:, :4])
         buttons = out[:, 4:] > 0
@@ -926,7 +1019,7 @@ def play_lobby(task, record=None):
         inputs[:, 0] = moves[:, 0]                                         # right / left
         inputs[:, 1] = moves[:, 1]                                         # forward / back
         inputs[:, 2] = yaw + moves[:, 2] * turn                            # turn from where it faces
-        inputs[:, 3] = np.clip(pitch + moves[:, 3] * turn, -1.4, 1.4)      # look up / down
+        inputs[:, 3] = look_height(moves[:, 3], pitch, turn, cfg)          # look up / down
         inputs[:, 4] = buttons @ bits
         used, packed = round_inputs(inputs)
         if tape is not None:
@@ -953,7 +1046,7 @@ def play_lobby(task, record=None):
         if row["number"] is not None:
             totals[row["number"]] = (int(row["elims"]), int(row["deaths"]), float(row["damage"]), float(row["healing"]))
     detail = {"scores": (int(scores[spec["teams"][0]]), int(scores[spec["teams"][1]])), "stats": totals, "draft": draft_notes,
-              "mode": mode_index}
+              "mode": mode_index, "cut": not match.over}
 
     if tape is not None:
         from heroshooter.replay import save_seat_replay
@@ -972,25 +1065,67 @@ def play_lobby(task, record=None):
 def make_lobbies(agent_count, lobby_size, rating, cfg, rng):
     """One round: every agent in one lobby, seats shuffled. With `random`
     matchmaking the lobbies are drawn at random; with `rating`, agents of
-    similar rating are put together."""
+    similar rating are put together. When the agents do not fill the last
+    lobby, some play a second match to fill it; that match does not count
+    for them, so every agent's record has the same number of matches.
+    Returns the lobbies and, seat by seat, whether the seat is a filler."""
     if cfg.ladder.matchmaking == "rating":
         order = np.argsort(rating + rng.normal(0.0, float(cfg.ladder.rating_spread), agent_count))
     else:
         order = rng.permutation(agent_count)
+    filler = np.zeros(agent_count, dtype=bool)
     over = agent_count % lobby_size
-    if over:                                            # fill the last lobby with agents who then play twice
+    if over:
         extra = rng.choice(order[:agent_count - over], size=lobby_size - over, replace=False)
         order = np.concatenate([order, extra])
-    return rng.permuted(order.reshape(-1, lobby_size), axis=1)
+        filler = np.concatenate([filler, np.ones(lobby_size - over, dtype=bool)])
+    order, filler = order.reshape(-1, lobby_size), filler.reshape(-1, lobby_size)
+    for row in range(order.shape[0]):
+        seats = rng.permutation(lobby_size)
+        order[row], filler[row] = order[row][seats], filler[row][seats]
+    return order, filler
 
 
-def evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation, rng):
-    """Within each variant, replace the agents with the worst record by nudged
-    copies of the ones with the best. `sizes` is how many agents each variant
-    has; a variant with a single agent is left as it is. Returns how many
-    were replaced."""
+def fit_skill(agent_count, matches, team_size, prior):
+    """Each agent's skill, judged only from who won: the chance a team wins
+    is taken to grow with the sum of its players' skills minus the other
+    team's. Fitted over one generation's decided matches, so an agent is not
+    credited for its teammates or blamed for them. `prior` keeps skills near
+    zero where there is little evidence. Used only to choose survivors; the
+    ladder's rating is untouched."""
+    decided = [(agents, winner) for agents, winner in matches if winner >= 0]
+    skill = np.zeros(agent_count)
+    if not decided:
+        return skill
+    rows = len(decided)
+    sides = np.zeros((rows, agent_count))
+    won = np.zeros(rows)
+    for r, (agents, winner) in enumerate(decided):
+        np.add.at(sides[r], agents[:team_size], 1.0)
+        np.add.at(sides[r], agents[team_size:], -1.0)
+        won[r] = 1.0 if winner == 0 else 0.0
+    for _ in range(25):                                 # Newton's method on the penalised likelihood
+        chance = 1.0 / (1.0 + np.exp(-(sides @ skill)))
+        gradient = sides.T @ (won - chance) - prior * skill
+        weight = chance * (1.0 - chance)
+        hessian = (sides * weight[:, None]).T @ sides + prior * np.eye(agent_count)
+        step = np.linalg.solve(hessian, gradient)
+        skill += step
+        if np.abs(step).max() < 1e-6:
+            break
+    return skill
+
+
+def evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation, rng, skill=None):
+    """Within each variant, replace the agents with the worst record by
+    children of the ones with the best. A child is a copy of one survivor,
+    or with chance `crossover` a mix of two (each number from one or the
+    other at random), then nudged. Ties are broken at random. `sizes` is how
+    many agents each variant has; a variant with a single agent is left as
+    it is. Returns how many were replaced."""
     sigma = float(cfg.evolution.mutation)
-    primary = record if cfg.evolution.select_by == "record" else rating
+    scale = mutation_scale(spec, cfg) * np.float32(sigma)
+    primary = {"record": record, "rating": rating, "skill": skill}[cfg.evolution.select_by]
     coin = rng.random(len(rating))
     replaced_total = 0
     first = 0
@@ -1001,14 +1136,20 @@ def evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation
         keep = max(1, int(math.ceil(size * cfg.evolution.survivors)))
         if keep >= size:
             continue
-        best_first = members[np.lexsort((coin[members], rating[members], primary[members]))[::-1]]
+        best_first = members[np.lexsort((coin[members], primary[members]))[::-1]]
         parents, replaced = best_first[:keep], best_first[keep:]
         chosen = rng.choice(parents, size=len(replaced))
+        mixed = (rng.random(len(replaced)) < float(cfg.evolution.crossover)) & (len(parents) > 1)
+        partner = np.array([rng.choice(parents[parents != first]) if mix else first for first, mix in zip(chosen, mixed)])
         for at in range(0, len(replaced), 64):                              # in pieces, to bound memory
-            slots_now, from_now = replaced[at:at + 64], chosen[at:at + 64]
-            lookup = np.sort(np.unique(from_now))
-            source = np.array(weights[lookup])[np.searchsorted(lookup, from_now)]
-            nudge = rng.standard_normal(source.shape, dtype=np.float32) * np.float32(sigma)
+            slots_now, from_now, with_now = replaced[at:at + 64], chosen[at:at + 64], partner[at:at + 64]
+            lookup = np.sort(np.unique(np.concatenate([from_now, with_now])))
+            rows = np.array(weights[lookup])
+            source = rows[np.searchsorted(lookup, from_now)]
+            other = rows[np.searchsorted(lookup, with_now)]
+            take = rng.random(source.shape) < 0.5
+            source = np.where(take, other, source)          # where the partner is the parent itself, nothing changes
+            nudge = rng.standard_normal(source.shape, dtype=np.float32) * scale
             for k, slot in enumerate(slots_now):
                 weights[int(slot)] = source[k] + nudge[k]
         rating[replaced] = rating[chosen] if cfg.evolution.child_rating == "parent" else float(cfg.ladder.rating_start)
@@ -1020,6 +1161,14 @@ def evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation
 
 
 def append_rows(path, header, rows):
+    """Add rows to a table, writing its header first if it is new. If the
+    file has different columns (written by an older version), it is kept
+    under a new name and a fresh table is started."""
+    if path.exists():
+        with open(path, newline="", encoding="utf-8") as f:
+            existing = next(csv.reader(f), None)
+        if existing is not None and existing != [str(h) for h in header]:
+            path.rename(path.with_name(path.stem + ".before" + path.suffix))
     new = not path.exists()
     with open(path, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -1203,7 +1352,8 @@ def main():
         total = rounds * lobbies_per_round
         outcome = np.full(total, -2, dtype=np.int8)
         mode_of_match = np.zeros(total, dtype=np.int8)
-        round_lobbies = []
+        round_lobbies, round_fillers, skill_matches = [], [], []
+        cut_short = 0
         compositions, stubborn_table, hero_table, fit_table, draft_table, mode_table = {}, {}, {}, {}, {}, {}
         played = drawn = 0
         seconds_played = 0.0
@@ -1216,8 +1366,9 @@ def main():
         # a fresh set of workers each generation, so they see the weights evolution just wrote
         with Pool(workers, initializer=worker_setup, initargs=(cfg, spec, variants, agent_variant, str(weights_path), agent_count)) as pool:
             for round_index in range(rounds):
-                lobbies = make_lobbies(agent_count, lobby_size, rating, cfg, rng)
+                lobbies, fillers = make_lobbies(agent_count, lobby_size, rating, cfg, rng)
                 round_lobbies.append(lobbies)
+                round_fillers.append(fillers)
                 # the modes in equal numbers, dealt out to this round's lobbies at random
                 dealt_modes = (np.arange(len(lobbies)) + round_index) % len(modes)
                 rng.shuffle(dealt_modes)
@@ -1226,16 +1377,20 @@ def main():
                 for key, agents, winner, heroes, seconds, detail in pool.imap_unordered(play_lobby, tasks, chunksize=2):
                     number = key[0] * lobbies_per_round + key[1]
                     outcome[number] = winner
+                    counts = ~round_fillers[key[0]][key[1]]           # seats whose result counts for their agent
+                    skill_matches.append((np.array(agents), winner))
+                    cut_short += int(detail["cut"])
                     game_mode = detail["mode"]
                     mode_name = modes[game_mode]["name"]
                     tally(mode_table, mode_name, "draw" if winner < 0 else "win", (seconds,))
                     played += 1
                     seconds_played += seconds
-                    sides = (agents[:team_size], agents[team_size:])
-                    lifetime[agents] += 1
+                    seated = np.array(agents)
+                    sides = (seated[:team_size][counts[:team_size]], seated[team_size:][counts[team_size:]])
+                    lifetime[seated[counts]] += 1
                     if winner < 0:
                         drawn += 1
-                        draws[agents] += 1
+                        draws[seated[counts]] += 1
                     else:
                         wins[sides[winner]] += 1
                         losses[sides[1 - winner]] += 1
@@ -1254,6 +1409,8 @@ def main():
                         tally(compositions, (mode_name, roles_text), result)
                         tally(stubborn_table, (mode_name, stubborn), result)
                         for x in seats:
+                            if not counts[x]:
+                                continue
                             agent, hero = agents[x], heroes[x]
                             profile = variants[agent_variant[agent]]
                             style = "stubborn" if profile["stubborn"] else "flexible"
@@ -1311,9 +1468,12 @@ def main():
             rows.append([generation, kind, int(members.sum()), round(float(rating[members].mean()), 2), float(rating[members].max()), round(share, 4)])
             print(f"  {kind:18} rating {rating[members].mean():8.1f} (best {rating[members].max():.0f})  won {share:.1%} of decided matches")
         append_rows(folder / "profiles.csv", ["generation", "kind", "agents", "rating_mean", "rating_best", "win_share"], rows)
-        append_rows(folder / "generations.csv", ["generation", "matches", "draw_share", "average_seconds", "minutes", "best_win_share"],
+        append_rows(folder / "generations.csv", ["generation", "matches", "draw_share", "average_seconds", "minutes", "best_win_share",
+                                                 "cut_short"],
                     [[generation, played, round(drawn / max(played, 1), 4), round(seconds_played / max(played, 1), 1),
-                      round(minutes, 2), round(float((wins / decided).max()), 4)]])
+                      round(minutes, 2), round(float((wins / decided).max()), 4), cut_short]])
+        if cut_short:
+            print(f"  {cut_short} matches did not end by their own rules and were cut short (given to the side ahead)")
 
         # ---- reports, by game mode: how each mode went, what teams looked like, how heroes did,
         # ---- who played outside what they prefer
@@ -1387,7 +1547,10 @@ def main():
                      "elims_per_match", "deaths_per_match", "frozen_weights", "replay", "replay_same_result"], rows)
 
         # ---- the next generation
-        replaced = evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation, np.random.default_rng([seed, 4, generation]))
+        skill = fit_skill(agent_count, skill_matches, team_size, float(cfg.evolution.skill_prior)) \
+            if cfg.evolution.select_by == "skill" else None
+        replaced = evolve(weights, rating, record, born, lifetime, sizes, cfg, spec, generation, np.random.default_rng([seed, 4, generation]),
+                          skill=skill)
         generation += 1
         save_state(folder, generation, rating, born, lifetime, sizes, spec["parameters"])
         print(f"  replaced {replaced} agents; saved. Next: generation {generation}", flush=True)

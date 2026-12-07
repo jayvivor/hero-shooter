@@ -1,0 +1,81 @@
+# A KIT: the catalogue of pieces a map can be built from.
+#
+# Each piece is a model file plus the boxes the kernel collides with. The
+# kernel never opens the model; the view never reads the boxes. If a piece
+# looks solid but you can walk through it, its `solids` are wrong here.
+#
+#   model    glTF file in this kit's models folder
+#   scale    size multiplier for the model                    (default 1)
+#   lift     metres to raise (+) or sink (-) the model        (default 0)
+#   solids   collision boxes, each {size: [width, height, depth], at: [x, y, z]}
+#            `at` is the centre of the box's base, measured from the piece's
+#            origin (x right, y up, z forward). Leave `at` out for the origin.
+#            No `solids` means you can walk through it.
+#   light    a point light the view adds: {at, color, energy, range}
+#
+# Models: KayKit Dungeon Remastered by Kay Lousberg (www.kaylousberg.com), CC0.
+
+schema: kit/1
+id: dungeon
+name: KayKit Dungeon
+cell: 4                    # metres per layout square
+
+pieces:
+  # ---- floors (the kernel's ground is flat at y = 0; these are only looks) ----
+  floor:        {model: floor_tile_large.glb, lift: -0.05}
+  floor_wood:   {model: floor_wood_large.glb, lift: -0.05}
+
+  # ---- walls: 4 m long, 4 m tall, 1 m thick, centred on their origin ----
+  wall:         {model: wall.glb, solids: [{size: [4, 4, 1]}]}
+  wall_window:  {model: wall_window_closed.glb, solids: [{size: [4, 4, 1]}]}
+  wall_scaffold: {model: wall_scaffold.glb, solids: [{size: [4, 4, 1]}]}
+  wall_pillar:  {model: wall_pillar.glb, solids: [{size: [4, 4, 1]}, {size: [1.5, 4, 1.5]}]}
+  pillar:       {model: pillar.glb, solids: [{size: [1.5, 4, 1.5]}]}
+  pillar_decorated: {model: pillar_decorated.glb, solids: [{size: [1.5, 4, 1.5]}]}
+
+  # ---- low cover: you can see and shoot over it ----
+  barrier:      {model: barrier.glb, solids: [{size: [4, 1.1, 0.5]}]}
+  barrier_column:
+    model: barrier_column.glb
+    solids:
+      - {size: [4, 1.1, 0.5]}
+      - {size: [0.7, 1.4, 0.7], at: [-1.65, 0, 0]}
+      - {size: [0.7, 1.4, 0.7], at: [1.65, 0, 0]}
+  table_long:   {model: table_long.glb, solids: [{size: [2, 1, 4]}]}
+  table_medium: {model: table_medium.glb, solids: [{size: [2, 1, 2]}]}
+  box_small:    {model: box_small.glb, solids: [{size: [1, 1, 1]}]}
+  barrel_small: {model: barrel_small.glb, solids: [{size: [0.9, 1, 0.9]}]}
+  trunk:        {model: trunk_large_A.glb, solids: [{size: [1.5, 1, 1.3]}]}
+
+  # ---- tall cover ----
+  crates:       {model: crates_stacked.glb, solids: [{size: [2.1, 2.1, 2.2]}]}
+  box_large:    {model: box_large.glb, solids: [{size: [1.5, 1.5, 1.5]}]}
+  barrel_large: {model: barrel_large.glb, solids: [{size: [1.6, 2, 1.6]}]}
+  barrel_stack: {model: barrel_small_stack.glb, solids: [{size: [1.86, 1.0, 1.0]}, {size: [0.9, 1.75, 1.0]}]}
+  keg:          {model: keg.glb, solids: [{size: [1.8, 2.05, 2.0]}]}
+
+  # ---- a raised floor: 2 m blocks, and half-size stairs to reach them ----
+  foundation:   {model: floor_foundation_allsides.glb, solids: [{size: [2.2, 2, 2.2]}]}
+  stairs_half:
+    model: stairs.glb
+    scale: 0.5             # full size, the steps are too tall to walk up
+    # Eight steps, each 0.25 m up and 0.25 m deep. The top is at the origin,
+    # the bottom is 2 m forward.
+    solids:
+      - {size: [2.5, 0.25, 2.00], at: [0, 0, 1.000]}
+      - {size: [2.5, 0.50, 1.75], at: [0, 0, 0.875]}
+      - {size: [2.5, 0.75, 1.50], at: [0, 0, 0.750]}
+      - {size: [2.5, 1.00, 1.25], at: [0, 0, 0.625]}
+      - {size: [2.5, 1.25, 1.00], at: [0, 0, 0.500]}
+      - {size: [2.5, 1.50, 0.75], at: [0, 0, 0.375]}
+      - {size: [2.5, 1.75, 0.50], at: [0, 0, 0.250]}
+      - {size: [2.5, 2.00, 0.25], at: [0, 0, 0.125]}
+
+  # ---- decoration (no collision) ----
+  torch:        {model: torch_mounted.glb, light: {at: [0, 0.6, 0.5], color: [255, 170, 90], energy: 1.5, range: 9}}
+  banner_blue:  {model: banner_patternA_blue.glb}
+  banner_red:   {model: banner_patternA_red.glb}
+  candles:      {model: candle_triple.glb}
+  chest:        {model: chest_gold.glb}
+  coins:        {model: coin_stack_large.glb}
+  sword_shield: {model: sword_shield.glb}

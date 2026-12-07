@@ -1,0 +1,45 @@
+# THE PILLAR HALL: a King of the Hill map, 76 by 44 metres.
+#
+# A hall full of pillars around a large hill. Sightlines are long but broken
+# every few metres.
+# Blue starts in the west, red in the east. Hill radius: 7 m.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml), so the hill is the centre square.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: pillars
+name: The Pillar Hall
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  ###################
+  #.o.o.o.o.o.o.o.o.#
+  #.................#
+  #.o.P.o.P.o.P.o.o.#
+  B.................R
+  B_.o.o.o.h.o.o.o._R
+  B.................R
+  #.o.o.P.o.P.o.P.o.#
+  #.................#
+  #.o.o.o.o.o.o.o.o.#
+  ###################
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  P: {place: [{piece: pillar_decorated}]}
+  o: {place: [{piece: pillar}]}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  h: {floor: floor_wood, zone: {name: hill, radius: 7}}     # the hill
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 759

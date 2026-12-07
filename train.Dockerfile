@@ -16,7 +16,7 @@
 # src/scripts/training/entrypoint.py lists everything that can be set with -e.
 # server.Dockerfile is a different thing: the game server.
 
-# ---- stage 1: compile the Rust kernel into a Python package
+# ---- stage 1: compile the Rust kernel and the senses helper into Python packages
 FROM python:3.12-slim AS kernel
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential curl ca-certificates \
@@ -24,8 +24,9 @@ RUN apt-get update \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 WORKDIR /build
-COPY src/kernel-rs ./kernel-rs
-RUN pip wheel --no-cache-dir --no-deps ./kernel-rs/python -w /wheels
+COPY src/kernel-rs ./src/kernel-rs
+COPY src/training/senses-rs ./src/training/senses-rs
+RUN pip wheel --no-cache-dir --no-deps ./src/kernel-rs/python ./src/training/senses-rs -w /wheels
 
 # ---- stage 2: what actually runs
 FROM python:3.12-slim

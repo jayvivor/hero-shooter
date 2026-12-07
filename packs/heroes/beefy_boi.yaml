@@ -1,0 +1,113 @@
+# Beefy Boi: brawl tank. Dives in and outlasts everyone at close range.
+schema: hero/1
+id: beefy_boi
+name: Beefy Boi
+role: tank
+tags: [brawl]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 600}
+  ammo: {max: 4}
+  ult_charge: {max: 1900, start: 0}
+
+body:
+  shape: capsule
+  height: 2.0
+  radius: 0.6
+  eye_height: 1.8
+  mass: 200
+
+hit_shapes:
+  body: {shape: capsule, height: 1.7, radius: 0.55, at: [0, 0.85, 0]}
+  head: {shape: sphere, radius: 0.2, at: [0, 1.85, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.2
+  jump_height: 1.0
+  air_control: 0.2
+
+model:
+  file: beefy_boi.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  scatter:
+    name: Scatter
+    slot: primary
+    trigger: hold
+    sound: shot_scatter
+    cost: {ammo: 1}
+    cooldown: 0.9
+    animation: Fire
+    do:
+      - ray:
+          count: 8               # eight pellets
+          spread: 6              # degrees
+          range: 15
+          falloff: {start: 5, end: 15, min: 0.3}
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 9, tags: [bullet]}
+
+  belly_flop:
+    name: Belly Flop
+    slot: ability_1
+    trigger: press
+    cooldown: 9
+    animation: Leap
+    do:
+      - self:
+          - move: {kind: push, direction: aim, speed: 14, lift: 8}
+      - wait_for: landed
+      - burst:
+          radius: 4
+          at: self
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 60, tags: [melee]}
+            - status: {status: slowed, duration: 2, strength: 0.3}
+
+  protein_shake:
+    name: Protein Shake
+    slot: ability_2
+    trigger: press
+    cooldown: 10
+    do:
+      - self:
+          - status: {status: regenerating, duration: 3, strength: 50}
+
+  all_you_can_eat:
+    name: All You Can Eat
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1900}
+    do:
+      - self:
+          - status: {status: damage_resist, duration: 8, strength: 0.4}
+          - status: {status: hasted, duration: 8, strength: 0.3}
+          - resource: {resource: health, delta: +200}
+
+  bulk_up:
+    name: Bulk Up
+    slot: passive
+    trigger: {event: effect_applied, where: {instigator: self, type: damage}}
+    do:
+      # Heals for 20% of the damage dealt. The amount is computed from the
+      # event, which plain YAML cannot express, so this one lives in Python.
+      - script: beefy_boi.lifesteal
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.6
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +4}
+
+entities: {}

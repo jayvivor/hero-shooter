@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hssenses"
+version = "0.1.0"
+description = "Batched wall checks for training senses, built on the hero shooter's Rust kernel without changing it."
+requires-python = ">=3.10"
+
+[tool.maturin]
+module-name = "hssenses"

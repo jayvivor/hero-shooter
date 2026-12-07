@@ -27,6 +27,12 @@ variable "gpu_type" {
   default     = "NVIDIA L40S"
 }
 
+variable "gpu_count" {
+  description = "The number of GPUs."
+  type        = number
+  default     = 4
+}
+
 variable "cloud" {
   description = "SECURE (RunPod's data centers) or COMMUNITY (other people's machines: cheaper, less dependable)."
   type        = string
@@ -105,4 +111,10 @@ variable "sync_secret_key" {
   type        = string
   default     = ""
   sensitive   = true
+}
+
+variable "ssh_public_key" {
+  description = "The public key to log in to the pod with, as a path on this computer. The pod trusts this key whatever keys your RunPod account has."
+  type        = string
+  default     = "~/.ssh/id_ed25519.pub"
 }

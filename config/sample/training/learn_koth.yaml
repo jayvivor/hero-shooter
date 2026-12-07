@@ -1,0 +1,159 @@
+# Settings for learn.py: a ranked ladder of players that learn by deep learning,
+# playing King of the Hill on twenty maps. Everything but the builds and the
+# folder is the same as learn.yaml.
+#
+#   python training/learn.py training/learn.yaml          run (or carry on a run)
+#   python training/learn.py training/learn.yaml --plan   show how big this is, then stop
+#
+# Paths are relative to this file. The draft, ladder, match and senses groups
+# mean exactly what they mean in evolve.yaml: the same code reads them.
+
+run:
+  folder: ../../../data/training/learn/runs/koth        # networks, progress and results are kept here; running again carries on from it
+  # King of the Hill only, on twenty maps: the Undercroft (../builds/koth.yaml)
+  # and the nineteen in ../builds/koth/. Every map gets an equal share of the
+  # matches. Players are told they are playing King of the Hill and are shown
+  # where the hill is, as a game would mark it, but are never told which map.
+  builds:
+    - ../builds/koth.yaml
+    - ../builds/koth/bottleneck.yaml
+    - ../builds/koth/corridor.yaml
+    - ../builds/koth/crossroads.yaml
+    - ../builds/koth/diagonal.yaml
+    - ../builds/koth/fork.yaml
+    - ../builds/koth/gallery.yaml
+    - ../builds/koth/islands.yaml
+    - ../builds/koth/lanes.yaml
+    - ../builds/koth/longsight.yaml
+    - ../builds/koth/maze.yaml
+    - ../builds/koth/northpost.yaml
+    - ../builds/koth/orchard.yaml
+    - ../builds/koth/overlook.yaml
+    - ../builds/koth/pillars.yaml
+    - ../builds/koth/ring.yaml
+    - ../builds/koth/southgate.yaml
+    - ../builds/koth/terrace.yaml
+    - ../builds/koth/throne.yaml
+    - ../builds/koth/tiny.yaml
+  seed: 1
+  workers: 0                      # processes playing matches; 0 = one per CPU core, less one for the networks
+  updates: 100000                 # stop after this many rounds of play-then-learn; raise it and run again to go further
+  device: auto                    # auto (graphics card if PyTorch can see one), gpu, or cpu
+
+population:
+  # Every agent here is a separate player with its own network. As shipped:
+  # the twelve One Trick Ponies, one each. Turning on other profiles, or
+  # raising agents_per_variant, adds players; each one multiplies the cost.
+  agents_per_variant: 1
+  profiles:
+    one_trick: true               # one per hero; always stubborn
+    flex_role: false
+    main_and_backups: false
+    ultraflex: false
+  main_and_backups_sample: 24     # only used if main_and_backups is on
+  main_and_backups_fraction: 1.0
+
+draft:
+  team_size: 6
+  role_slots: null                # how many of each role a team wants; null = split evenly
+
+ladder:
+  matchmaking: random             # random, or rating (lobbies of similarly rated players)
+  rating_spread: 50
+  rating_start: 1000
+  rating_change: 10               # a win adds this and a loss takes it away, whoever the teammates were
+
+match:
+  decide_every: 6                 # ticks between a player's decisions; 6 = ten a second
+  max_seconds: null               # stop a match after this much play and give it to the side ahead; null = the ruleset's own limit
+
+senses:
+  view_degrees: 103               # width of what is "on screen"
+  view_degrees_vertical: 70
+  wall_rays: 7                    # distances to walls, spread across the view
+  wall_distance: 30
+  thing_slots: 4                  # nearest deployables on screen; 0 = none
+  own_pools: 2                    # pools only the player's hero has, such as a barrier; 0 = not sensed
+  own_position: false             # where the player is on the map
+  kill_feed: true                 # how many on each side are alive
+  hit_direction: true             # which way damage just came from
+  hearing: true                   # rough direction of the nearest off-screen ability or shot
+  hearing_distance: 25
+  turn_speed: 6.0                 # fastest a player can turn, radians a second
+  # Looking up and down. point: the player chooses a height to look at, where
+  # 0 is level. nudge: it tilts its view up or down from where it is, as turning does.
+  look: point
+
+network:
+  # With these two numbers a network is about 3 million numbers. --plan prints the exact count.
+  width: 512                      # width of the layers that read the senses and the memory
+  memory: 640                     # numbers a player carries from one decision to the next
+  # How many kinds of deployable a player can tell apart. 0 = exactly as many
+  # as the heroes can make, each its own kind (plus one for anything else).
+  thing_kinds: 0
+
+play:
+  # Matches played side by side, shared out between the workers. Fixing it
+  # keeps each update the same size on any machine. null = matches_per_worker
+  # for each worker instead, so a machine with more cores plays more at once.
+  matches: null
+  matches_per_worker: 24
+  # Decisions every seat makes between two rounds of learning (256 = 25.6
+  # seconds of play). It is also how far back a network's memory is trained.
+  rollout: 256
+  overlap: true                   # learn from one stretch while the next is played; false = take turns
+  # The first match in every slot skips ahead, with nobody pressing anything,
+  # by a random share of its round up to this much, so the first matches do
+  # not all end together. Nothing from that stretch is learned from.
+  stagger: 0.25
+  # A player's turning and sidestepping are measured from its own resting
+  # amount, as a hand at rest on a mouse turns nothing: the amount it has
+  # averaged lately produces no turn and no step. This is how fast that
+  # resting amount follows its average, each update. 0 = leave it where it is.
+  rest_rate: 0.25
+
+learning:
+  rate: 0.00025                   # size of each adjustment
+  # How much a result counts for decisions made earlier: each decision back
+  # counts this much of the one after it. At 1 a win counts the same however
+  # long it took, and a loss however long it was put off.
+  discount: 1.0
+  # How far back along a match the result itself is credited before the
+  # player's own judgement of the match takes over: at 0.99, about ten
+  # seconds' worth of decisions.
+  trace: 0.99
+  clip: 0.2                       # the most a network's habits may shift in one update
+  passes: 2                       # times each stretch of play is learned from
+  batches: 4                      # pieces each pass is cut into
+  value_weight: 0.5               # how much weight learning to judge a match gets beside learning to play it
+  # A small pull toward keeping choices varied, so a player keeps trying
+  # things. It says nothing about which choices; 0 turns it off.
+  entropy: 0.003
+  max_gradient: 1.0               # a limit on any single adjustment
+  spread: 0.6                     # how widely move amounts vary at the start (it is learned after that)
+  win: 1.0                        # what a player is told when its match ends
+  loss: -1.0
+  draw: 0.0
+  # King of the hill only, and only for what changes how the hill stands.
+  # All four at 0 leaves the win and the loss as the only reward.
+  hill:
+    # As a team's meter fills, the players who made the claim it rests on are
+    # paid, split between them, wherever they are now. For a whole meter.
+    holding: 0.3
+    # As the enemy's meter fills, every player of the team pays. For a whole meter.
+    conceding: 0.3
+    # Paid by the second, split between the players doing it: on their own
+    # hill while an enemy is on it, or on the enemy's hill once its meter is
+    # full (which is all that stops the enemy winning).
+    blocking: 0.002
+    # While an enemy stands on a hill the team owns, every player of the team
+    # pays, by the second. Keep it under `blocking`, or stepping in to block
+    # earns the blocker nothing.
+    contested: 0.001
+
+checkins:
+  report_every: 1                 # updates between rows in progress.csv, players.csv and modes.csv
+  save_every: 10                  # updates between saves of the whole run (state.pt)
+  keep_every: 20                  # updates between kept copies of every network (the "frozen" folder); 0 = none
+  replay_every: 1                 # updates between saved replays (the "replays" folder); 0 = none
+  matches_table: true             # one line per match in matches.csv

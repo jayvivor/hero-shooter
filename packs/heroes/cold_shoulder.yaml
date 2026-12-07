@@ -1,0 +1,109 @@
+# Cold Shoulder: bunker tank. Plants on a spot and refuses to move.
+schema: hero/1
+id: cold_shoulder
+name: Cold Shoulder
+role: tank
+tags: [bunker]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 550}
+  ammo: {max: 100}
+  ult_charge: {max: 2000, start: 0}
+
+body:
+  shape: capsule
+  height: 2.0
+  radius: 0.55
+  eye_height: 1.8
+  mass: 180
+
+hit_shapes:
+  body: {shape: capsule, height: 1.7, radius: 0.5, at: [0, 0.85, 0]}
+  head: {shape: sphere, radius: 0.2, at: [0, 1.85, 0], tags: [critical]}
+
+movement:
+  walk_speed: 4.8
+  jump_height: 0.9
+  air_control: 0.2
+
+model:
+  file: cold_shoulder.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  frost_cannon:
+    name: Frost Cannon
+    slot: primary
+    trigger: hold
+    sound: frost
+    cost: {ammo: 1}
+    cooldown: 0.1
+    animation: Spray
+    do:
+      - ray:
+          range: 20
+          radius: 0.3
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 8, tags: [ice]}
+            - status: {status: slowed, duration: 1, strength: 0.2}
+
+  dig_in:
+    name: Dig In
+    slot: ability_1
+    trigger: press
+    cooldown: 10
+    do:
+      - self:
+          - status: {status: rooted, duration: 4}          # roots himself
+          - status: {status: damage_resist, duration: 4, strength: 0.5}
+          - status: {status: unstoppable, duration: 4}
+
+  ice_wall:
+    name: Ice Wall
+    slot: ability_2
+    trigger: press
+    cooldown: 12
+    do:
+      - deploy: {entity: ice_wall, at: ground_at_aim, range: 15}
+
+  cold_snap:
+    name: Cold Snap
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 2000}
+    do:
+      - burst:
+          radius: 10
+          at: self
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [ice]}
+            - status: {status: stunned, duration: 1.5}
+            - status: {status: slowed, duration: 4, strength: 0.4}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 2.0
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +100}
+
+entities:
+  ice_wall:
+    motion: static
+    solid: true                    # blocks movement for everyone
+    lifetime: 8
+    body_shape: {shape: box, size: [6, 3.5, 0.8]}
+    resources:
+      health: {max: 600}
+    hit_shapes:
+      wall: {shape: box, size: [6, 3.5, 0.8], at: [0, 1.75, 0]}
+    hittable_by: [enemies]

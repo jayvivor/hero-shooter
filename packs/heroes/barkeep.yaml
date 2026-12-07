@@ -1,0 +1,156 @@
+# Barkeep: party healer. Keeps everyone topped up, as long as they stay near the bar.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0). Kit adapted from garden_guardian.yaml.
+schema: hero/1
+id: barkeep
+name: Barkeep
+role: healer
+tags: [party]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 225}
+  ammo: {max: 10}
+  ult_charge: {max: 1800, start: 0}
+
+body:
+  shape: capsule
+  height: 2.26
+  radius: 0.49
+  eye_height: 1.71          # the model's eye level
+  mass: 75
+
+# Sized to the model: these characters have big heads and short bodies.
+# A standard hero stands at the model's own size (about 2.2 m); tanks are larger, Tagalong smaller.
+hit_shapes:
+  body: {shape: capsule, height: 1.32, radius: 0.43, at: [0, 0.66, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.71, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: models/Barbarian.glb
+  parts: [Mug]        # optional pieces of that file to show
+  tint:                      # recolour by hue
+    - {hue: 205, to: 120, width: 30}   # blue cloth to green
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [first_person, third_person, top_down]
+
+abilities:
+  mug_toss:
+    name: Mug Toss
+    slot: primary
+    trigger: hold
+    sound: throw
+    animation: Throw
+    cost: {ammo: 1}
+    cooldown: 0.5
+    do:
+      - deploy: {entity: mug, at: muzzle}
+
+  good_company:
+    name: Good Company
+    slot: passive
+    trigger: {every: 1.0}      # a small heal to nearby allies, once a second
+    look: heal
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: +12}
+
+  open_keg:
+    name: Open Keg
+    slot: ability_1
+    trigger: press
+    look: heal
+    animation: Use_Item
+    cooldown: 12
+    do:
+      - deploy: {entity: keg, at: ground_at_aim, range: 10}
+
+  sticky_floor:
+    name: Sticky Floor
+    slot: ability_2
+    trigger: press
+    look: gold
+    animation: Unarmed_Melee_Attack_Kick
+    cooldown: 14
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [enemies]
+          on_hit:
+            - status: {status: rooted, duration: 1.5}
+
+  on_the_house:
+    name: On the House
+    slot: ultimate
+    trigger: press
+    look: heal
+    animation: Cheer
+    cost: {ult_charge: 1800}
+    do:
+      - deploy: {entity: round_of_drinks, at: self}
+
+  reload:
+    name: Refill
+    slot: reload
+    trigger: press
+    animation: Use_Item
+    cast_time: 1.5
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +10}
+
+entities:
+  mug:
+    model: {file: models/Barbarian.glb, part: Mug, height: 0.4, spin: 720}
+    motion: ballistic
+    speed: 45
+    gravity_scale: 0.3
+    on_contact: destroy
+    lifetime: 2
+    body_shape: {shape: sphere, radius: 0.1}
+    attack_shape: {shape: sphere, radius: 0.25}
+    affects: [enemies]
+    after_hit: destroy
+    on_hit:
+      - damage: {amount: 30}
+
+  keg:
+    model: {file: models/props/dungeon_keg.glb, height: 1.25}
+    motion: static
+    lifetime: 15
+    limit: 1                       # placing a new one removes the old one
+    resources:
+      health: {max: 100}           # enemies can destroy it
+    hit_shapes:
+      core: {shape: box, size: [0.5, 1.0, 0.5], at: [0, 0.5, 0]}
+    hittable_by: [enemies]
+    sensor: {shape: sphere, radius: 6}
+    while_inside:
+      every: 0.5
+      affects: [allies]
+      effects:
+        - resource: {resource: health, delta: +15}
+
+  round_of_drinks:
+    motion: scripted
+    attached_to: owner
+    lifetime: 8
+    sensor: {shape: sphere, radius: 12}
+    while_inside:
+      every: 0.5
+      affects: [allies, self]
+      effects:
+        - resource: {resource: health, delta: +50}
+        - status: {status: damage_resist, duration: 1, strength: 0.25}

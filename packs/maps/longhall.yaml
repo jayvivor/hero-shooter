@@ -1,0 +1,57 @@
+# THE LONG HALL: a larger symmetric dungeon made for Capture the Flag,
+# 116 by 52 metres. Drawn as a grid of 4 m squares like the Undercroft (see
+# that file for how grid maps work).
+#
+# Along the middle row, west to east, five places sit 28 metres apart:
+#
+#   blue spawn . red's goal . the flag . blue's goal . red spawn
+#       B           g           F           G            R
+#
+# A team's goal is where THAT team scores, and it is deep on the other team's
+# side: blue carries the flag east to G, red carries it west to g. Each goal is
+# as far from the defenders' spawn as it is from the flag.
+
+schema: map/2
+id: longhall
+name: The Long Hall
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  #...................b.......#
+  ...c....b....c..b........c...
+  .............................
+  ....###...###...###...###....
+  __..-..b...c..-..b...c..-..__
+  B_#..P...P..|...|..P...P..#_R
+  B_#....g..|...F...|..G....#_R
+  B_#..P...P..|...|..P...P..#_R
+  __..-..c...b..-..c...b..-..__
+  ....###...###...###...###....
+  .............................
+  ...c........b..c....b....c...
+  #.......b...................#
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  P: {place: [{piece: pillar_decorated}]}
+  "-": {place: [{piece: barrier_column}]}                 # low wall running east-west
+  "|": {place: [{piece: wall, yaw: 90}]}                  # full wall running north-south
+  # ZONES: named areas a ruleset plays around. A zone is a circle on the ground
+  # centred on its square; `team` says whose it is.
+  F: {floor: floor_wood, zone: {name: flag, radius: 2}}
+  G: {floor: floor_wood, zone: {name: goal, team: blue, radius: 5}}    # blue scores here
+  g: {floor: floor_wood, zone: {name: goal, team: red, radius: 5}}     # red scores here
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 23

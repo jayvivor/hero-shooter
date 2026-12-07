@@ -59,26 +59,48 @@ senses:
   hearing: true                   # rough direction of the nearest off-screen ability or shot
   hearing_distance: 25
   turn_speed: 6.0                 # fastest a player can turn, radians a second
+  # Looking up and down. point: the player chooses a height to look at, where
+  # 0 is level. nudge: it tilts its view up or down from where it is, as turning does.
+  look: point
 
 network:
   # With these two numbers a network is about 3 million numbers. --plan prints the exact count.
   width: 512                      # width of the layers that read the senses and the memory
   memory: 640                     # numbers a player carries from one decision to the next
-  thing_kinds: 16                 # how many kinds of deployable a player can tell apart
+  # How many kinds of deployable a player can tell apart. 0 = exactly as many
+  # as the heroes can make, each its own kind (plus one for anything else).
+  thing_kinds: 0
 
 play:
-  matches_per_worker: 24          # matches each worker plays side by side; more = bigger batches for the graphics card
-  # Decisions every seat makes between two rounds of learning (128 = 12.8
+  # Matches played side by side, shared out between the workers. Fixing it
+  # keeps each update the same size on any machine. null = matches_per_worker
+  # for each worker instead, so a machine with more cores plays more at once.
+  matches: null
+  matches_per_worker: 24
+  # Decisions every seat makes between two rounds of learning (256 = 25.6
   # seconds of play). It is also how far back a network's memory is trained.
-  rollout: 128
+  rollout: 256
+  overlap: true                   # learn from one stretch while the next is played; false = take turns
+  # The first match in every slot skips ahead, with nobody pressing anything,
+  # by a random share of its round up to this much, so the first matches do
+  # not all end together. Nothing from that stretch is learned from.
+  stagger: 0.25
+  # A player's turning and sidestepping are measured from its own resting
+  # amount, as a hand at rest on a mouse turns nothing: the amount it has
+  # averaged lately produces no turn and no step. This is how fast that
+  # resting amount follows its average, each update. 0 = leave it where it is.
+  rest_rate: 0.25
 
 learning:
   rate: 0.00025                   # size of each adjustment
   # How much a result counts for decisions made earlier: each decision back
-  # counts this much of the one after it. At 0.9995 the opening of a
-  # five-minute match still gets about a quarter of the final result.
-  discount: 0.9995
-  trace: 0.95                     # how far along a match credit is spread before the player's own judgement takes over
+  # counts this much of the one after it. At 1 a win counts the same however
+  # long it took, and a loss however long it was put off.
+  discount: 1.0
+  # How far back along a match the result itself is credited before the
+  # player's own judgement of the match takes over: at 0.99, about ten
+  # seconds' worth of decisions.
+  trace: 0.99
   clip: 0.2                       # the most a network's habits may shift in one update
   passes: 2                       # times each stretch of play is learned from
   batches: 4                      # pieces each pass is cut into
@@ -88,9 +110,25 @@ learning:
   entropy: 0.003
   max_gradient: 1.0               # a limit on any single adjustment
   spread: 0.6                     # how widely move amounts vary at the start (it is learned after that)
-  win: 1.0                        # what a player is told when its match ends: these three numbers and nothing else
+  win: 1.0                        # what a player is told when its match ends
   loss: -1.0
   draw: 0.0
+  # King of the hill only, and only for what changes how the hill stands.
+  # All four at 0 leaves the win and the loss as the only reward.
+  hill:
+    # As a team's meter fills, the players who made the claim it rests on are
+    # paid, split between them, wherever they are now. For a whole meter.
+    holding: 0.0
+    # As the enemy's meter fills, every player of the team pays. For a whole meter.
+    conceding: 0.0
+    # Paid by the second, split between the players doing it: on their own
+    # hill while an enemy is on it, or on the enemy's hill once its meter is
+    # full (which is all that stops the enemy winning).
+    blocking: 0.0
+    # While an enemy stands on a hill the team owns, every player of the team
+    # pays, by the second. Keep it under `blocking`, or stepping in to block
+    # earns the blocker nothing.
+    contested: 0.0
 
 checkins:
   report_every: 10                # updates between rows in progress.csv, players.csv and modes.csv

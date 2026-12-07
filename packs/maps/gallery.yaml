@@ -1,0 +1,51 @@
+# THE GALLERY: a King of the Hill map, 76 by 52 metres.
+#
+# A wide open plaza holds a big hill. Raised balconies along the north and
+# south walls look down on it.
+# Blue starts in the west, red in the east. Hill radius: 8 m.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml), so the hill is the centre square.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: gallery
+name: The Gallery
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  ###################
+  #HHHH>.......<HHHH#
+  #HHHH.........HHHH#
+  #.................#
+  #...c.........b...#
+  B.......:.:.......R
+  B_.......h......._R
+  B.......:.:.......R
+  #...b.........c...#
+  #.................#
+  #HHHH.........HHHH#
+  #HHHH<.......>HHHH#
+  ###################
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  ":": {place: [{piece: barrier_column, yaw: 90}]}         # low wall running north-south
+  H: {place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a raised block, 2 m
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  "<": {place: [{piece: stairs_half, at: [2, 0, 0], yaw: -90}]}     # stairs rising east
+  ">": {place: [{piece: stairs_half, at: [-2, 0, 0], yaw: 90}]}     # stairs rising west
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  h: {floor: floor_wood, zone: {name: hill, radius: 8}}     # the hill
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 752

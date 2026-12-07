@@ -1,0 +1,74 @@
+# THE SOUND LIST: every sound name the game knows, and the file behind it.
+#
+# Heroes never name a file. An ability or a deployable names a sound from this
+# list (`sound: crossbow`), and everything else (hits, deaths, footsteps) is
+# wired to a name here by the view. To change how something sounds, change
+# the file behind the name. The kernel never reads any of this.
+#
+# Each entry:
+#   files     one file, or several to pick from at random (in packs/sounds/files)
+#   volume    0 to 1, after loudness has been evened out      (default 0.7)
+#   pitch     1 = as recorded, 1.5 = higher and shorter       (default 1)
+#   vary      random pitch change per play, 0.06 = +/- 6%     (default 0)
+#   gap       shortest time between plays from one source     (default 0.04 s)
+#   sustain   true for beams and flames: keeps playing while the ability
+#             keeps firing, and fades out when it stops
+#
+# Hear them:   python -m heroshooter sounds            (lists the names)
+#              python -m heroshooter sounds flame      (plays one)
+#              python -m heroshooter sounds --all      (plays every one in turn)
+#
+# The files are CC0, from the Superpowers asset packs (Sparklin Labs) and the
+# Kenney starter kits. See CREDITS.md.
+
+# ---- weapons and abilities (named by heroes) ----
+shot_light:   {files: topdown_shoot-2.wav, vary: 0.05}
+shot_heavy:   {files: [western_gun-1.ogg, western_gun-2.ogg], volume: 0.75}
+shot_scatter: {files: western_gun-4.ogg, pitch: 0.85, volume: 0.8}
+pistol:       {files: western_gun-5.ogg, vary: 0.04}
+crossbow:     {files: western_arrow.ogg, vary: 0.05}
+dart:         {files: western_arrow.ogg, pitch: 1.4, volume: 0.55, vary: 0.06}
+magic_shot:   {files: kenney_blaster_repeater.ogg, pitch: 1.15, volume: 0.5, vary: 0.05}
+heal_shot:    {files: topdown_cure.wav, pitch: 1.3, volume: 0.55}
+flame:        {files: topdown_flame-thrower.wav, sustain: true, volume: 0.6}
+frost:        {files: topdown_flame-thrower.wav, pitch: 1.7, sustain: true, volume: 0.5}
+beam:         {files: space_laser.wav, pitch: 0.8, sustain: true, volume: 0.4}
+heal_beam:    {files: space_laser.wav, pitch: 1.4, sustain: true, volume: 0.35}
+throw:        {files: western_woosh-3.ogg, vary: 0.08, volume: 0.6}
+swing_light:  {files: [western_woosh-1.ogg, western_woosh-2.ogg], vary: 0.08, volume: 0.6}
+swing_heavy:  {files: [medieval_woosh-2.wav, topdown_sword-2.wav], pitch: 0.85, vary: 0.06}
+dash:         {files: medieval_woosh-1.wav, pitch: 0.8, volume: 0.6}
+slam:         {files: kenney_impact.ogg, pitch: 0.8, volume: 0.85}
+buff:         {files: ninja_power-up.ogg, volume: 0.5}
+reload:       {files: western_reload.ogg, volume: 0.5}
+ult:          {files: space_power-up-1.wav, volume: 1.0, gap: 0.5}      # heard by everyone
+
+# ---- deployables ----
+deploy:       {files: [kenney_placement-a.ogg, kenney_placement-b.ogg, kenney_placement-c.ogg, kenney_placement-d.ogg], volume: 0.6}
+break:        {files: kenney_break.ogg, volume: 0.7}                    # a deployable was destroyed
+expire:       {files: kenney_removal-a.ogg, volume: 0.35}               # a deployable ran out of time
+shield_hit:   {files: [prehistoric_wood-1.wav, prehistoric_wood-2.wav, prehistoric_wood-3.wav], volume: 0.35, gap: 0.2, vary: 0.08}
+explosion:    {files: [topdown_explosion-1.wav, topdown_explosion-2.wav], volume: 0.85, gap: 0.08}
+heal_burst:   {files: space_power-up-1.wav, pitch: 1.5, volume: 0.55, gap: 0.08}
+
+# ---- hits and defeats ----
+hit_marker:   {files: topdown_window-hit-1.wav, volume: 0.5, gap: 0.05}     # you hit an enemy
+crit_marker:  {files: topdown_window-hit-2.wav, volume: 0.6, gap: 0.05}     # you hit a critical shape
+hurt:         {files: kenney_enemy_hurt.ogg, volume: 0.6, gap: 0.12}        # you took damage
+impact:       {files: [western_impact-1.ogg, western_impact-2.ogg], volume: 0.3, gap: 0.2, vary: 0.08}    # someone else took damage
+heal:         {files: topdown_cure.wav, volume: 0.4, gap: 0.6}              # you were healed
+death:        {files: [western_scream-1.ogg, western_scream-2.ogg, western_scream-3.ogg], volume: 0.8, vary: 0.1}
+kill:         {files: ninja_kill.ogg, volume: 0.6}                          # you defeated someone
+
+# ---- movement ----
+step:         {files: western_sand-step.ogg, volume: 0.3, vary: 0.12}
+jump:         {files: [kenney_jump_a.ogg, kenney_jump_b.ogg, kenney_jump_c.ogg], volume: 0.4}
+land:         {files: kenney_land.ogg, volume: 0.45}
+
+# ---- the match ----
+ult_ready:    {files: topdown_alert.wav, volume: 0.6}
+respawn:      {files: ninja_power-up-2.ogg, volume: 0.45}
+round_start:  {files: space_alert.wav, volume: 0.6}
+victory:      {files: medieval_victory-1.wav, volume: 0.7}
+defeat:       {files: ninja_game-over.ogg, volume: 0.7}
+pickup:       {files: kenney_coin.ogg, volume: 0.6}                         # not used yet (health packs)

@@ -1,0 +1,67 @@
+# THE STANDARD RULESET
+# The ruleset decides what things mean: which resources exist, what each
+# status does, how damage resolves, and how the round is won. Heroes only
+# request effects; everything here can cancel or change them.
+#
+# Numbers live in this file. Behaviour lives in standard.py next to it.
+
+schema: ruleset/1
+id: standard
+name: Standard
+script: standard.py
+class: StandardRuleset
+
+camera: first_person       # first_person | third_person | top_down
+tick_rate: 60              # simulation steps per second
+
+world:
+  gravity: 18              # metres per second squared
+
+match:
+  mode: team_deathmatch
+  score_to_win: 30         # eliminations
+  round_time: 300          # seconds; the higher score wins when time runs out
+  warmup: 3                # seconds of countdown before anyone can act
+  respawn_time: 5
+  spawn_protection: 1.5    # seconds of invulnerability after respawning
+
+collision:
+  enemies_block: true      # enemy heroes cannot walk through each other
+
+# Default numbers for the walker. A hero's own movement block overrides these.
+movement:
+  acceleration: 10
+  friction: 8
+  stop_speed: 2
+  step_height: 0.4         # ledges this low are walked up without jumping
+  air_control: 0.3
+
+# Resources every hero is expected to have a value for. Anything else a hero
+# declares must be marked `custom: true` and is treated as a plain pool.
+resources:
+  health: {start: max}
+  ammo: {start: max}
+  ult_charge:
+    start: 0
+    keep_on_respawn: true
+    passive_gain: 5        # per second
+    gain_per_damage: 1     # per point of damage dealt to enemy heroes
+    gain_per_healing: 1    # per point of healing done to allies
+
+damage:
+  critical_multiplier: 2.0   # for hits on a shape tagged `critical`
+  friendly_fire: false
+
+# The statuses heroes may apply, by name. `default_strength` is used when an
+# effect gives none. What each one does is written in the ruleset class.
+statuses:
+  slowed: {default_strength: 0.3}          # walk speed x (1 - strength)
+  hasted: {default_strength: 0.3}          # walk speed x (1 + strength)
+  stunned: {}                              # cannot move or act
+  rooted: {}                               # cannot move, can still act
+  burning: {default_strength: 10, tick: 0.5}        # strength = damage per second
+  regenerating: {default_strength: 20, tick: 0.5}   # strength = health per second
+  damage_boost: {default_strength: 0.3}    # damage dealt x (1 + strength)
+  damage_resist: {default_strength: 0.3}   # damage taken x (1 - strength)
+  invulnerable: {}                         # takes no damage
+  unstoppable: {}                          # ignores pushes and pulls from others

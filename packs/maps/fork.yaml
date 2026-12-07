@@ -1,0 +1,48 @@
+# THE FORK: a King of the Hill map, 52 by 52 metres.
+#
+# Both teams start at the bottom of their own arm of a fork. The hill is a
+# raised stand at the top, climbed by one staircase.
+# Blue starts in the south-west, red in the south-east. Hill radius: 4 m.
+#
+# Both teams get the same map: the east half is the west half seen in a
+# mirror, so the hill can sit off the middle, on the north-south centre line.
+# The loader's symmetry check only knows half-turns, so it is not declared;
+# every piece here is placed so that it looks the same mirrored.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: fork
+name: The Fork
+kit: dungeon
+
+layout: |
+  #####.D.#####
+  ####..^..####
+  ####c...c####
+  ###.......###
+  ##..#...#..##
+  #..##...##..#
+  ..###.#.###..
+  .####.#.####.
+  _####.#.####_
+  _###..#..###_
+  B_##..#..##_R
+  B.....#.....R
+  B.....#.....R
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  c: {place: [{piece: crates}]}
+  "^": {place: [{piece: stairs_half, at: [0, 0, 2], yaw: 180}]}     # stairs rising north
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 0}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: 0}}
+  D: {zone: {name: hill, radius: 4}, place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}, {piece: chest, at: [0, 2, 0], yaw: 90}]}   # the hill: a raised block
+
+walls:
+  pieces: [wall]         # one kind only: the mixed kinds are not mirror images
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 1

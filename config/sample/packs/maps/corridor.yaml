@@ -1,0 +1,46 @@
+# THE CORRIDOR: a King of the Hill map, 68 by 44 metres.
+#
+# The hill is a long north-south passage between the two halves, entered
+# through three doors on each side.
+# Blue starts in the west, red in the east. Hill radius: 5 m.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml), so the hill is the centre square.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: corridor
+name: The Corridor
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  #######...#######
+  #..c..|...|..b..#
+  #.....|...|.....#
+  #.b...........c.#
+  B.....|...|.....R
+  B_......h......_R
+  B.....|...|.....R
+  #.c...........b.#
+  #.....|...|.....#
+  #..b..|...|..c..#
+  #######...#######
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  "|": {place: [{piece: wall, yaw: 90}]}                   # full wall running north-south
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  h: {floor: floor_wood, zone: {name: hill, radius: 5}}     # the hill
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 868

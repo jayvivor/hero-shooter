@@ -1,0 +1,119 @@
+# Necrotica: sustain healer. Drains enemies to fuel steady healing.
+schema: hero/1
+id: necrotica
+name: Necrotica
+role: healer
+tags: [sustain]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 200}
+  essence: {max: 100, start: 0, custom: true}   # hero-only pool: filled by Siphon, spent by Mend
+  ult_charge: {max: 1800, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 70
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: necrotica.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  siphon:
+    name: Siphon
+    slot: primary
+    trigger: hold
+    cooldown: 0.1
+    animation: Channel
+    do:
+      - ray:
+          range: 15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 5, tags: [drain]}
+            - resource: {resource: essence, delta: +2, to: self}
+
+  mend:
+    name: Mend
+    slot: secondary
+    trigger: hold
+    cost: {essence: 2}
+    cooldown: 0.1
+    animation: Channel
+    do:
+      - ray:
+          range: 15
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: +7}
+
+  grave_bloom:
+    name: Grave Bloom
+    slot: ability_1
+    trigger: press
+    cooldown: 12
+    do:
+      - deploy: {entity: grave_bloom, at: ground_at_aim, range: 20}
+
+  wither:
+    name: Wither
+    slot: ability_2
+    trigger: press
+    cooldown: 9
+    do:
+      - deploy: {entity: wither_bolt, at: muzzle}
+
+  second_wind:
+    name: Second Wind
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1800}
+    do:
+      - burst:
+          radius: 12
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - status: {status: regenerating, duration: 6, strength: 60}
+
+entities:
+  grave_bloom:
+    motion: static
+    lifetime: 8
+    sensor: {shape: sphere, radius: 4}
+    while_inside:
+      every: 1.0
+      affects: [allies]
+      effects:
+        - resource: {resource: health, delta: +20}
+
+  wither_bolt:
+    motion: ballistic
+    speed: 35
+    gravity_scale: 0
+    on_contact: destroy
+    lifetime: 1.5
+    body_shape: {shape: sphere, radius: 0.15}
+    attack_shape: {shape: sphere, radius: 0.3}
+    affects: [enemies]
+    after_hit: destroy
+    on_hit:
+      - damage: {amount: 30}
+      - status: {status: slowed, duration: 3, strength: 0.3}

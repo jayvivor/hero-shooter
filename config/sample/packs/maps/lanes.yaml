@@ -1,0 +1,48 @@
+# THREE LANES: a King of the Hill map, 84 by 44 metres.
+#
+# Three lanes run between the spawns, split by walls with a few crossings. The
+# hill sits in the wide middle lane.
+# Blue starts in the west, red in the east. Hill radius: 4 m.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml), so the hill is the centre square.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: lanes
+name: Three Lanes
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  .....................
+  ..c...:.....b..:.....
+  #~~~~.~~~~~~~~.~~~~~#
+  ....-.......:........
+  B...................R
+  B_......:.h.:......_R
+  B...................R
+  ........:.......-....
+  #~~~~~.~~~~~~~~.~~~~#
+  .....:..b.....:...c..
+  .....................
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  "-": {place: [{piece: barrier_column}]}                  # low wall running east-west
+  ":": {place: [{piece: barrier_column, yaw: 90}]}         # low wall running north-south
+  "~": {place: [{piece: wall}]}                            # full wall running east-west
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  h: {floor: floor_wood, zone: {name: hill, radius: 4}}     # the hill
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 531

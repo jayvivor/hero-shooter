@@ -1,0 +1,72 @@
+# THE UNDERCROFT: a symmetric two-team dungeon, 68 by 44 metres.
+#
+# This map is drawn as a grid of squares instead of a list of boxes. Each
+# character in `layout` is one square of the kit's cell size (4 m). The top
+# row is north (+z), the left column is west (-x), and the middle of the grid
+# is the map centre. Blue spawns in the west, red in the east.
+#
+# What the loader does with it:
+#   - every square that is not empty gets a floor
+#   - every edge between a floor square and an empty one gets a wall, with a
+#     pillar where walls turn a corner
+#   - each character's `place` list adds pieces from the kit to that square
+# The result is the same thing a box map gives the kernel (a list of solids),
+# plus a list of models for the view to draw.
+
+schema: map/2
+id: undercroft
+name: The Undercroft
+kit: dungeon               # packs/maps/kits/dungeon/kit.yaml
+
+# Both teams get the same map: the east half is the west half turned half a
+# circle. The loader checks that the layout agrees and turns the pieces in the
+# east half to match, so the legend only has to describe the west half.
+symmetry: half-turn
+
+layout: |
+  ....c.......b....
+  .b......|......c.
+  ....###...###....
+  _.....P.-.P....._
+  B_#c.|.....|..#_R
+  B_#....<D<....#_R
+  B_#..|.....|.c#_R
+  _.....P.-.P....._
+  ....###...###....
+  .c......|......b.
+  ....b.......c....
+
+# What each character means. Space and # are empty (solid rock).
+#   floor   which kit piece covers the square          (default: floor)
+#   place   kit pieces to put in the square. `at` is metres from the square's
+#           centre as [east, up, north]; `yaw` is degrees, turning clockwise
+#           seen from above (0 = the piece's front faces north).
+#   spawn   a team's spawn square: two heroes start here
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  P: {place: [{piece: pillar_decorated}]}
+  "-": {place: [{piece: barrier_column}]}                 # low wall running east-west
+  "|": {place: [{piece: wall, yaw: 90}]}                  # full wall running north-south
+  D:                                                      # the dais: a 2 m platform
+    zone: {name: hill, radius: 7}                         # King of the Hill is fought around it (and on it)
+    place:
+      - {piece: foundation, at: [-1, 0, -1]}
+      - {piece: foundation, at: [1, 0, -1]}
+      - {piece: foundation, at: [-1, 0, 1]}
+      - {piece: foundation, at: [1, 0, 1]}
+      - {piece: chest, at: [0, 2, 0], yaw: 90}
+  "<": {place: [{piece: stairs_half, at: [2, 0, 0], yaw: -90}]}    # stairs up to the east (in the far half: to the west)
+
+# The walls the loader builds around the floor.
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]   # picked at random per segment
+  corner: pillar
+  torch_every: 4           # a lit torch on about one wall segment in four
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}     # hung on the walls of each team's spawn squares
+  seed: 11                 # change it for a different mix of wall pieces

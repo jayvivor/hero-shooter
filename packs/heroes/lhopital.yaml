@@ -1,0 +1,112 @@
+# L'Hopital: burst healer. Large heals on long cooldowns.
+schema: hero/1
+id: lhopital
+name: "L'Hopital"
+role: healer
+tags: [burst]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 200}
+  ammo: {max: 5}
+  ult_charge: {max: 1900, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 70
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: lhopital.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  syringe:
+    name: Syringe
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.7
+    animation: Fire
+    do:
+      - deploy: {entity: syringe, at: muzzle}
+
+  stat_dose:
+    name: Stat Dose
+    slot: ability_1
+    trigger: press
+    cooldown: 10
+    do:
+      - ray:
+          range: 20
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: +150}
+
+  crash_cart:
+    name: Crash Cart
+    slot: ability_2
+    trigger: press
+    cooldown: 14
+    do:
+      - burst:
+          radius: 5
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - resource: {resource: health, delta: +90}
+            - status: {status: burning, remove: true}
+            - status: {status: slowed, remove: true}
+
+  limit_break:
+    name: Limit Break
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1900}
+    do:
+      - ray:
+          range: 30
+          affects: [allies]
+          on_hit:
+            - status: {status: invulnerable, duration: 3}
+            - resource: {resource: health, delta: +300}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.2
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +5}
+
+entities:
+  syringe:
+    motion: ballistic
+    speed: 60
+    gravity_scale: 0.2
+    on_contact: destroy
+    lifetime: 2
+    body_shape: {shape: sphere, radius: 0.08}
+    attack_shape: {shape: sphere, radius: 0.25}
+    affects: [allies, enemies]
+    after_hit: destroy
+    on_hit_ally:
+      - resource: {resource: health, delta: +70}
+    on_hit_enemy:
+      - damage: {amount: 35}

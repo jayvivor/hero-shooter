@@ -43,10 +43,22 @@ ladder:
   matches_per_agent: 30           # per generation
 
 evolution:
-  survivors: 0.25                 # share of each variant that is kept; the rest are replaced by nudged copies of them
-  mutation: 0.02                  # size of the random nudge given to every number in a copy
-  select_by: record               # record (wins minus losses this generation) or rating
-  child_rating: parent            # a copy starts at its parent's rating (parent) or at rating_start (start)
+  survivors: 0.25                 # share of each variant that is kept; the rest are replaced by children of them
+  # Size of the random nudge given to every number in a child. relative: as
+  # a share of the spread that group of numbers started with (0.02 = 2%), so
+  # every part of the network is nudged alike. absolute: the same size for
+  # every number, as older versions did.
+  mutation: 0.02
+  mutation_scale: relative
+  # Chance a child mixes two survivors (each number from one or the other)
+  # instead of copying one. 0 = always a copy.
+  crossover: 0.5
+  # How survivors are chosen: record (wins minus losses this generation),
+  # rating, or skill (fitted from who won each match, so an agent is not
+  # credited or blamed for its teammates; used only for choosing survivors).
+  select_by: record
+  skill_prior: 1.0                # for skill: how strongly skills are kept near zero where there is little evidence
+  child_rating: parent            # a child starts at its parent's rating (parent) or at rating_start (start)
 
 match:
   decide_every: 6                 # ticks between an agent's decisions; 6 = ten a second
@@ -57,7 +69,7 @@ network:
   memory: 64                      # numbers an agent carries from one decision to the next
   hero_vector: 4                  # numbers an agent uses to tell heroes apart
   thing_vector: 4                 # numbers an agent uses to tell kinds of deployable apart
-  thing_kinds: 16
+  thing_kinds: 0                  # kinds of deployable told apart; 0 = exactly as many as the heroes can make
   initial_scale: 1.0
 
 senses:
@@ -73,6 +85,9 @@ senses:
   hearing: true                   # rough direction of the nearest off-screen ability or shot
   hearing_distance: 25
   turn_speed: 6.0                 # fastest an agent can turn, radians a second
+  # Looking up and down. point: the agent chooses a height to look at, where
+  # 0 is level. nudge: it tilts its view up or down from where it is, as turning does.
+  look: point
 
 checkins:                         # each generation, for the best and the worst agent on the whole ladder
   freeze: true                    # keep a copy of their weights in the run's "frozen" folder

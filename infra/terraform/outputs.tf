@@ -16,7 +16,25 @@ output "cost_per_hour" {
   value = runpod_pod.trainer.cost
 }
 
+# The pod's SSH address and port, as RunPod reports them now. They exist only
+# while the pod is running, and change each time it starts; if these outputs
+# are empty or stale, run: terraform apply -refresh-only
+data "runpod_pod" "trainer" {
+  id = runpod_pod.trainer.id
+}
+
+locals {
+  ssh_host = try(data.runpod_pod.trainer.ssh.direct.host, null)
+  ssh_port = try(data.runpod_pod.trainer.ssh.direct.port, null)
+  ssh_user = coalesce(try(data.runpod_pod.trainer.ssh.direct.username, null), "root")
+}
+
+output "ssh" {
+  description = "Log in to the pod."
+  value       = local.ssh_host == null ? "not running yet; run terraform apply -refresh-only once it is" : "ssh -p ${local.ssh_port} ${local.ssh_user}@${local.ssh_host}"
+}
+
 output "copy_results" {
-  description = "Copy the run to this computer, using the address and port from the pod's Connect panel (SSH over exposed TCP)."
-  value       = "scp -r -P PORT root@ADDRESS:/workspace/runs/${var.run_name} ${var.project_dir}/data/training/learn/runs/"
+  description = "Copy the run to this computer."
+  value       = local.ssh_host == null ? "not running yet; run terraform apply -refresh-only once it is" : "scp -r -P ${local.ssh_port} ${local.ssh_user}@${local.ssh_host}:/workspace/runs/${var.run_name} ${var.project_dir}/data/training/learn/runs/"
 }

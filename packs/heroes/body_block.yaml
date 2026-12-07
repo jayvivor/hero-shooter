@@ -1,0 +1,122 @@
+# Body Block: shield tank. Holds a barrier the team fights behind.
+schema: hero/1
+id: body_block
+name: Body Block
+role: tank
+tags: [shield]
+
+tuned_for:
+  ruleset: standard
+  health_range: [150, 600]
+
+resources:
+  health: {max: 500}
+  barrier: {max: 900, regen: 50, regen_delay: 2, custom: true}   # hero-only pool: the shield's health
+  ult_charge: {max: 2000, start: 0}
+
+body:
+  shape: capsule
+  height: 2.0
+  radius: 0.55
+  eye_height: 1.8
+  mass: 170
+
+hit_shapes:
+  body: {shape: capsule, height: 1.7, radius: 0.5, at: [0, 0.85, 0]}
+  head: {shape: sphere, radius: 0.2, at: [0, 1.85, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.0
+  jump_height: 0.9
+  air_control: 0.2
+
+model:
+  file: body_block.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  hammer:
+    name: Hammer
+    slot: primary
+    trigger: hold
+    sound: swing_heavy
+    cooldown: 0.8
+    animation: Swing
+    do:
+      - swing:
+          shape: {shape: box, size: [3, 1.5, 2.5]}
+          at: [0, 1.2, 1.2]
+          active: 0.2
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 55, tags: [melee]}
+
+  hold_the_line:
+    name: Hold the Line
+    slot: secondary
+    trigger: hold
+    animation: Brace
+    do:
+      # the barrier exists only while the button is held
+      - deploy: {entity: barrier, at: self, while_held: true}
+
+  shoulder_charge:
+    name: Shoulder Charge
+    slot: ability_1
+    trigger: press
+    cooldown: 8
+    animation: Charge
+    do:
+      - self:
+          - move: {kind: push, direction: aim, speed: 16}
+      - swing:
+          shape: {shape: box, size: [1.6, 1.8, 1.6]}
+          at: [0, 1.0, 0.8]
+          active: 0.5
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 12, lift: 3}
+
+  rally:
+    name: Rally
+    slot: ability_2
+    trigger: press
+    cooldown: 12
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - status: {status: damage_resist, duration: 4, strength: 0.25}
+
+  wall_to_wall:
+    name: Wall to Wall
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 2000}
+    do:
+      - deploy: {entity: great_wall, at: self}
+
+entities:
+  barrier:
+    motion: scripted
+    attached_to: owner
+    offset: [0, 1.5, 1.5]          # held out in front
+    limit: 1
+    hit_shapes:
+      panel: {shape: box, size: [5, 3, 0.3], at: [0, 0, 0]}
+    hittable_by: [enemies]         # allies shoot through it
+    absorbs_into: barrier          # damage it takes drains the owner's barrier pool
+
+  great_wall:
+    motion: static
+    lifetime: 8
+    offset: [0, 2.5, 2]
+    resources:
+      health: {max: 2000}
+    hit_shapes:
+      panel: {shape: box, size: [12, 5, 0.5], at: [0, 0, 0]}
+    hittable_by: [enemies]

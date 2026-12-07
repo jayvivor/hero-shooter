@@ -14,9 +14,28 @@ game by the same rules.
                One Trick Ponies as shipped). Each has its own network.
     play       worker processes play many matches side by side on the
                processor; the networks decide for every seat at once on the
-               graphics card.
+               graphics cards. With several cards, the players are shared out
+               between them.
     learning   after `play.rollout` decisions, every network learns from the
-               decisions it made, then play carries on where it stopped.
+               decisions it made while alive and in play. A network whose
+               matches all carried on through the stretch (no result to
+               learn from) only improves its judgement of how matches go.
+               With `play.overlap` on, the cards learn from one stretch of
+               play while the workers play the next, so neither waits.
+    rewards    a win and a loss, told when the match ends. In king of the
+               hill there can be more, all off unless `learning.hill` sets
+               them: the players who claimed the hill are paid as their
+               team's meter fills; every player of a team pays as the
+               enemy's meter fills, and while an enemy stands on a hill the
+               team owns; the players on the hill who stop an enemy taking
+               it, or stop an enemy winning, are paid for as long as they do.
+               Standing on your own hill with no enemy on it pays nothing.
+    looking    up and down, a player chooses a height to look at
+               (`senses.look`). Left and right, and sidestepping, it chooses
+               how hard to turn or step, measured from its own resting
+               amount: the amount it has averaged lately produces nothing
+               (`play.rest_rate`), so a player turns because of what it
+               senses, not out of habit.
     ladder     a win adds a fixed amount of rating, a loss takes it away.
     check-ins  the run is saved as it goes and carries on from where it
                stopped; copies of every network are kept at intervals; a
@@ -30,15 +49,22 @@ Run it from anywhere:
 
 Everything that can be changed is in the YAML file.
 
-Needs: torch, hskernel, numpy, pyyaml, pydantic (version 2), and evolve.py
+Needs: torch, hskernel, hssenses, numpy, pyyaml, pydantic (version 2), and evolve.py
 beside this file. On an AMD card, install the ROCm build of PyTorch.
 """
+import multiprocessing
+import os
+
+if multiprocessing.current_process().name != "MainProcess":
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(name, "1")    # before numpy loads: each worker is a process of its own
+
 import argparse
+import concurrent.futures
+import contextlib
 import csv
 import json
 import math
-import multiprocessing
-import os
 import signal
 import sys
 import time
@@ -52,6 +78,7 @@ import yaml
 from pydantic import Field, ValidationError
 
 import hskernel as hs
+import hssenses
 
 import evolve
 from evolve import Strict
@@ -67,6 +94,7 @@ class RunSettings(Strict):
     workers: int = Field(0, ge=0)
     updates: int = Field(100000, ge=1)
     device: Literal["auto", "gpu", "cpu"] = "auto"
+    gpus: int = Field(0, ge=0)
 
 
 class LadderSettings(Strict):
@@ -79,18 +107,29 @@ class LadderSettings(Strict):
 class NetworkSettings(Strict):
     width: int = Field(512, ge=1)
     memory: int = Field(640, ge=1)
-    thing_kinds: int = Field(16, ge=1)
+    thing_kinds: int = Field(0, ge=0)
 
 
 class PlaySettings(Strict):
+    matches: Optional[int] = Field(None, ge=1)
     matches_per_worker: int = Field(24, ge=1)
-    rollout: int = Field(128, ge=2)
+    rollout: int = Field(256, ge=2)
+    overlap: bool = True
+    stagger: float = Field(0.25, ge=0, lt=1)
+    rest_rate: float = Field(0.25, ge=0, le=1)
+
+
+class HillRewards(Strict):
+    holding: float = Field(0.0, ge=0)
+    conceding: float = Field(0.0, ge=0)
+    blocking: float = Field(0.0, ge=0)
+    contested: float = Field(0.0, ge=0)
 
 
 class LearningSettings(Strict):
     rate: float = Field(0.00025, gt=0)
-    discount: float = Field(0.9995, gt=0, le=1)
-    trace: float = Field(0.95, ge=0, le=1)
+    discount: float = Field(1.0, gt=0, le=1)
+    trace: float = Field(0.99, ge=0, le=1)
     clip: float = Field(0.2, gt=0)
     passes: int = Field(2, ge=1)
     batches: int = Field(4, ge=1)
@@ -101,6 +140,7 @@ class LearningSettings(Strict):
     win: float = 1.0
     loss: float = -1.0
     draw: float = 0.0
+    hill: HillRewards = Field(default_factory=HillRewards)
 
 
 class CheckinSettings(Strict):
@@ -131,8 +171,18 @@ class Settings(Strict):
     checkins: CheckinSettings = Field(default_factory=CheckinSettings)
 
 
-SHARED = [("senses", np.float32), ("actions", np.float32), ("rewards", np.float32), ("done", np.uint8), ("owner", np.int32)]
+TIME_MAJOR = ("senses", "actions", "chance", "value", "owner", "reset", "done", "active", "gain", "target")   # held as (decision, seat)
+SHARED = [("senses", np.float32), ("actions", np.float32), ("rewards", np.float32), ("done", np.uint8), ("owner", np.int32),
+          ("rest", np.float64)]
 MOVES = 4          # the choices that are amounts, not buttons: right/left, forward/back, turn, look up/down
+RESTED = [0, 2]    # the amounts measured from a player's own resting amount: right/left and turn
+
+
+def match_columns(teams):
+    """The columns of matches.csv. `ended` is rules (the match ended by its
+    own rules) or cut (it ran out of time and went to the side ahead)."""
+    return ["match", "update", "game_mode", "seconds", "winner", "score_" + teams[0], "score_" + teams[1],
+            "heroes_" + teams[0], "heroes_" + teams[1], "players_" + teams[0], "players_" + teams[1], "ended"]
 
 
 # ------------------------------------------------------------------ settings
@@ -178,7 +228,8 @@ def describe_game(cfg):
             raise SystemExit(f"{build} does not share its resources, statuses and tick rate with {cfg.run.builds[0]}")
         if list(pack.map_teams)[:2] != list(packs[0].map_teams)[:2]:
             raise SystemExit(f"{build} names its teams differently from {cfg.run.builds[0]}")
-    heroes, kinds = len(roster["heroes"]), int(cfg.network.thing_kinds)
+    heroes = len(roster["heroes"])
+    kinds = int(cfg.network.thing_kinds) or len(evolve.deployable_kinds(packs)) + 1
     team_size = int(cfg.draft.team_size)
     if team_size > heroes:
         raise SystemExit(f"draft.team_size is {team_size} but the roster has only {heroes} heroes")
@@ -194,11 +245,11 @@ def describe_game(cfg):
     agent_variant = np.repeat(np.arange(len(variants)), sizes)
     labels = []
     for index, variant in enumerate(variants):
-        for copy in range(int(sizes[index])):
-            labels.append(variant["label"] + ("" if sizes[index] == 1 else "#" + str(copy + 1)))
+        for nth in range(int(sizes[index])):
+            labels.append(variant["label"] + ("" if sizes[index] == 1 else "#" + str(nth + 1)))
     lobby = 2 * team_size
     return {
-        "packs": packs, "roster": roster, "shared": shared, "spec": spec, "variants": variants,
+        "packs": packs, "scenes": [hssenses.Scene(build) for build in cfg.run.builds], "roster": roster, "shared": shared, "spec": spec, "variants": variants,
         "agent_variant": agent_variant, "agent_count": int(sizes.sum()), "labels": labels,
         "slots": evolve.role_slots(shared, roster), "team_size": team_size, "lobby": lobby,
         "vectors": {"hero_vectors": np.broadcast_to(np.eye(heroes), (lobby, heroes, heroes)),
@@ -249,6 +300,20 @@ def start_match(game, task):
     return state
 
 
+def skip_ahead(game, state):
+    """Let a match run with nobody pressing anything for a random share of
+    its round (up to `play.stagger`), before any player decides. Used only
+    for the first match in each slot, so the first matches do not all end
+    together. Nothing from this stretch is learned from."""
+    share = float(game["cfg"].play.stagger)
+    if share <= 0 or state["record"] is not None:
+        return
+    step = int(game["shared"].match.decide_every)
+    longest = int(share * (state["mode"]["round_time"] or 300.0) * game["spec"]["tick_rate"] / step)
+    rng = np.random.default_rng([int(game["shared"].run.seed), 5, state["serial"]])
+    state["match"].step(int(rng.integers(0, longest + 1)) * step)
+
+
 def sense_match(game, state):
     """One row of senses per seat, exactly as evolve builds them."""
     match, spec = state["match"], game["spec"]
@@ -265,25 +330,35 @@ def sense_match(game, state):
                     hit_from[victim] = source
             elif kind in ("ray", "burst", "ability_used") and event["hero"] is not None:
                 noisy[event["hero"]] = True
-    senses, yaw, pitch = evolve.build_senses(match, game["shared"], spec, state["mode"], game["vectors"],
+    scene = game["scenes"][state["mode_index"]]
+    senses, yaw, pitch = evolve.build_senses(match, scene, game["shared"], spec, state["mode"], game["vectors"],
                                              state["last_action"], hit_from, noisy, state["pool_seats"])
     state["yaw"], state["pitch"] = yaw, pitch
     return senses
 
 
-def apply_actions(game, state, actions):
-    """Turn every seat's choices into inputs and play on to the next decision."""
+def apply_actions(game, state, actions, rest=None):
+    """Turn every seat's choices into inputs and play on to the next decision.
+
+    rest: each seat's resting amounts, (seats, MOVES). Left out, they are
+    looked up in game["rest"] (one row per player) if that is there.
+    """
     cfg, spec, match = game["shared"], game["spec"], state["match"]
     step = int(cfg.match.decide_every)
     turn = float(cfg.senses.turn_speed) * step / spec["tick_rate"]
     n = len(state["agents"])
-    moves = np.tanh(actions[:, :MOVES].astype(np.float64))
+    amounts = actions[:, :MOVES].astype(np.float64)
+    if rest is None and game.get("rest") is not None:
+        rest = game["rest"][np.asarray(state["agents"], dtype=np.int64)]
+    if rest is not None:
+        amounts = amounts - rest                                                 # measured from the player's resting amount
+    moves = np.tanh(amounts)
     buttons = actions[:, MOVES:] > 0.5
     inputs = np.empty((n, 5), dtype=np.float64)
     inputs[:, 0] = moves[:, 0]                                                   # right / left
     inputs[:, 1] = moves[:, 1]                                                   # forward / back
     inputs[:, 2] = state["yaw"] + moves[:, 2] * turn                             # turn from where it faces
-    inputs[:, 3] = np.clip(state["pitch"] + moves[:, 3] * turn, -1.4, 1.4)       # look up / down
+    inputs[:, 3] = evolve.look_height(moves[:, 3], state["pitch"], turn, cfg)    # look up / down
     inputs[:, 4] = buttons @ game["bits"]
     used, packed = evolve.round_inputs(inputs)
     if state["record"] is not None:
@@ -300,6 +375,71 @@ def apply_actions(game, state, actions):
         state["next_check"] = match.tick - match.tick % evolve.CHECK_EVERY + evolve.CHECK_EVERY
 
 
+def hill_rewards(game, state):
+    """What each seat is paid for the decision just played, in king of the hill.
+
+    Only for things that change how the hill stands (learning.hill):
+
+      holding     a team's meter filling pays the players who made the claim
+                  it rests on (those on the hill when it was taken), split
+                  between them, wherever they are now. A claim is worth what
+                  it led to: one that lasts two seconds pays almost nothing.
+                  The amount is for a whole meter.
+      conceding   the enemy's meter filling costs every player of the team.
+                  The amount is for a whole meter.
+      contested   an enemy standing on a hill the team owns costs every
+                  player of the team, by the second, until it is seen off.
+      blocking    paid by the second, split between the players doing it:
+                  those on their own hill while an enemy is on it (without
+                  them it would be taken), and those on an enemy's hill once
+                  its meter is full (without them the enemy would win).
+
+    Nothing is paid for standing on your own hill with no enemy on it (the
+    meter fills without you), or for standing among the enemy on a hill
+    that is theirs or nobody's (that changes nothing until they are cleared
+    off it).
+    """
+    pay, mode, n = game["cfg"].learning.hill, state["mode"], len(state["agents"])
+    out = np.zeros(n)
+    if mode.get("kind") != "hill" or not (pay.holding or pay.conceding or pay.blocking or pay.contested):
+        return out
+    spec, match, team_size = game["spec"], state["match"], game["team_size"]
+    names, c = spec["teams"], spec["col"]
+    side = np.repeat(np.arange(2), team_size)
+    hill, raw = match.objective()["hill"], match.observe()
+    x, z, radius = mode["hill"]
+    on = (raw[:, c["alive"]] > 0.5) & (np.hypot(raw[:, c["x"]] - x, raw[:, c["z"]] - z) <= radius)
+    owner = names.index(hill["owner"]) if hill["owner"] in names else -1
+    meters = [float(hill["meter"][name]) for name in names]
+    was = state.get("hill_was")
+    if was is None:
+        was = state["hill_was"] = {"owner": -1, "meters": [0.0, 0.0], "claimed": [[], []], "on": np.zeros(n, dtype=bool)}
+        state["hill_pay"] = np.zeros(n)
+    if owner >= 0 and owner != was["owner"]:            # the hill has just been taken: by whom?
+        takers = np.flatnonzero(on & (side == owner))
+        if takers.size == 0:                            # they stepped off (or fell) in the same moment
+            takers = np.flatnonzero(was["on"] & (side == owner))
+        was["claimed"][owner] = [int(seat) for seat in takers]
+    for team in range(2):
+        filled = max(0.0, meters[team] - was["meters"][team]) / 100.0
+        if filled > 0.0:
+            if was["claimed"][team]:
+                out[was["claimed"][team]] += pay.holding * filled / len(was["claimed"][team])
+            out[side != team] -= pay.conceding * filled
+    if owner >= 0:
+        seconds = int(game["shared"].match.decide_every) / spec["tick_rate"]
+        enemies, defenders = on & (side != owner), on & (side == owner)
+        if enemies.any():
+            out[side == owner] -= pay.contested * seconds
+            if defenders.any():
+                out[defenders] += pay.blocking * seconds / defenders.sum()
+            if meters[owner] >= 100.0:
+                out[enemies] += pay.blocking * seconds / enemies.sum()
+    was.update(owner=owner, meters=meters, on=on)
+    state["hill_pay"] += out
+    return out
+
+
 def match_ended(game, state):
     match, max_seconds = state["match"], game["shared"].match.max_seconds
     return bool(match.over or match.tick >= state["tick_cap"] or (max_seconds is not None and match.time >= max_seconds))
@@ -309,7 +449,7 @@ def finish_match(game, state):
     """Who won and what every seat did. Saves the replay if this match was
     being recorded. Returns (number, players, mode, winning side or -1,
     heroes, seconds, the two scores, and per seat: eliminations, deaths,
-    damage, healing)."""
+    damage, healing, and what the hill paid)."""
     spec, match = game["spec"], state["match"]
     scores = match.scores
     if match.over:
@@ -317,10 +457,12 @@ def finish_match(game, state):
     else:                                               # stopped early: the side ahead takes it
         a, b = scores[spec["teams"][0]], scores[spec["teams"][1]]
         winner = 0 if a > b else 1 if b > a else -1
-    totals = [(0, 0, 0.0, 0.0)] * len(state["agents"])
+    totals = [(0, 0, 0.0, 0.0, 0.0)] * len(state["agents"])
+    paid = state.get("hill_pay")
     for row in match.stats():
         if row["number"] is not None:
-            totals[row["number"]] = (int(row["elims"]), int(row["deaths"]), float(row["damage"]), float(row["healing"]))
+            totals[row["number"]] = (int(row["elims"]), int(row["deaths"]), float(row["damage"]), float(row["healing"]),
+                                     0.0 if paid is None else float(paid[row["number"]]))
     record = state["record"]
     if record is not None:
         from heroshooter.replay import save_seat_replay
@@ -332,7 +474,7 @@ def finish_match(game, state):
                          scores={team: int(score) for team, score in scores.items()}, winner=match.winner,
                          finished=bool(match.over), map_id=made_with["map"], follow=follow, note=record.get("note"))
     return (state["serial"], state["agents"], state["mode_index"], winner, state["heroes"], float(match.time),
-            (int(scores[spec["teams"][0]]), int(scores[spec["teams"][1]])), totals)
+            (int(scores[spec["teams"][0]]), int(scores[spec["teams"][1]])), totals, not match.over)
 
 
 def attach_block(name):
@@ -354,8 +496,10 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
         sys.path.insert(0, project)
     game = describe_game(cfg)
     game["replay_builds"] = replay_builds
+    game["cfg"] = cfg
     held = {name: attach_block(block["name"]) for name, block in blocks.items()}
     area = {name: np.ndarray(blocks[name]["shape"], dtype=blocks[name]["dtype"], buffer=held[name].buf) for name in blocks}
+    game["rest"] = area["rest"]                         # the main process keeps these up to date
     team_size = game["team_size"]
     reward_for = {"win": float(cfg.learning.win), "loss": float(cfg.learning.loss), "draw": float(cfg.learning.draw)}
     states = [None] * count
@@ -367,6 +511,7 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
             if message[0] == "start":
                 for k, task in enumerate(message[1]):
                     states[k] = start_match(game, task)
+                    skip_ahead(game, states[k])
                     area["owner"][first + k] = task[1]
                     area["rewards"][first + k] = 0.0
                     area["done"][first + k] = 0
@@ -375,17 +520,17 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
                 for k in range(count):
                     env = first + k
                     apply_actions(game, states[k], area["actions"][env])
+                    area["rewards"][env] = hill_rewards(game, states[k])
                     if match_ended(game, states[k]):
                         result = finish_match(game, states[k])
                         winner = result[3]
                         for side in range(2):
                             outcome = "draw" if winner < 0 else "win" if winner == side else "loss"
-                            area["rewards"][env, side * team_size:(side + 1) * team_size] = reward_for[outcome]
+                            area["rewards"][env, side * team_size:(side + 1) * team_size] += reward_for[outcome]
                         area["done"][env] = 1
                         ended.append(k)
                         results.append(result)
                     else:
-                        area["rewards"][env] = 0.0
                         area["done"][env] = 0
                 if ended:
                     conn.send(("need", results))
@@ -399,12 +544,46 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
                 area["senses"][first + k] = sense_match(game, states[k])
             conn.send(("ready", None))
     finally:
+        game["rest"] = None
         area.clear()
         for block in held.values():
             try:
                 block.close()
             except BufferError:
                 pass
+
+
+# ---------------------------------------------------------------- resting amounts
+# A hand at rest on a mouse turns nothing: "no turn" is wherever the hand
+# sits. A network has no such thing. Whatever amount it proposes when nothing
+# calls for a turn is a steady spin, however small. So each player has a
+# resting amount for turning and for sidestepping, and its choice is measured
+# from it (apply_actions). The resting amount is moved, a little after every
+# stretch of play, toward whatever makes the player's average turn and
+# sidestep come out at nothing. What is left is how its choices differ from
+# its habit, which is its response to what it senses.
+
+def note_rest(tally, actions, owner, active, rest):
+    """Count one decision of every seat toward each player's average turn and
+    sidestep as they were actually made (after the resting amount)."""
+    owner = np.asarray(owner).reshape(-1).astype(np.int64)
+    keep = np.asarray(active).reshape(-1) > 0.5
+    amounts = np.asarray(actions).reshape(owner.size, -1)[:, RESTED].astype(np.float64)
+    made = np.tanh(amounts - rest[owner][:, RESTED])
+    players = tally["count"].size
+    for j in range(len(RESTED)):
+        tally["sum"][:, j] += np.bincount(owner[keep], weights=made[keep, j], minlength=players)
+    tally["count"] += np.bincount(owner[keep], minlength=players)
+
+
+def settle_rest(rest, tally, rate):
+    """Move each player's resting amounts toward what makes its average turn
+    and sidestep nothing, then start the count again."""
+    seen = tally["count"] > 0
+    for j, column in enumerate(RESTED):
+        rest[seen, column] += rate * tally["sum"][seen, j] / tally["count"][seen]
+    tally["sum"][...] = 0.0
+    tally["count"][...] = 0
 
 
 # --------------------------------------------------------------------- ladder
@@ -417,7 +596,7 @@ def take_tasks(book, count):
     tasks = []
     for _ in range(count):
         if not book["pending"]:
-            lobbies = evolve.make_lobbies(book["agent_count"], book["lobby"], book["rating"], book["shared"], book["rng"])
+            lobbies, fillers = evolve.make_lobbies(book["agent_count"], book["lobby"], book["rating"], book["shared"], book["rng"])
             dealt = (np.arange(len(lobbies)) + book["round"]) % len(book["modes"])
             book["rng"].shuffle(dealt)
             book["round"] += 1
@@ -440,7 +619,7 @@ def record_results(book, results):
     """Move ratings and add each finished match to the running totals."""
     team_size, change, modes = book["team_size"], book["change"], book["modes"]
     since = book["since"]
-    for serial, agents, mode_index, winner, heroes, seconds, scores, stats in results:
+    for serial, agents, mode_index, winner, heroes, seconds, scores, stats, cut in results:
         agents = np.array(agents)
         sides = (agents[:team_size], agents[team_size:])
         book["matches"] += 1
@@ -448,6 +627,8 @@ def record_results(book, results):
         since["seconds"] += seconds
         since["mode_matches"][mode_index] += 1
         since["mode_seconds"][mode_index] += seconds
+        since["cut"] += int(cut)
+        since["mode_cut"][mode_index] += int(cut)
         np.add.at(since["played"], agents, 1)
         if winner < 0:
             since["drawn"] += 1
@@ -458,33 +639,36 @@ def record_results(book, results):
             np.add.at(since["losses"], sides[1 - winner], 1)
             np.add.at(book["rating"], sides[winner], change)
             np.add.at(book["rating"], sides[1 - winner], -change)
-        for seat, (elims, deaths, damage, healing) in enumerate(stats):
+        for seat, (elims, deaths, damage, healing, hill) in enumerate(stats):
             agent = agents[seat]
             since["elims"][agent] += elims
             since["deaths"][agent] += deaths
             since["damage"][agent] += damage
             since["healing"][agent] += healing
+            since["hill"][agent] += hill
         if book["matches_table"] is not None:
             names = book["team_names"]
             book["matches_table"].writerow([
                 serial, book["update"], modes[mode_index]["name"], round(seconds, 1),
                 "draw" if winner < 0 else names[winner], scores[0], scores[1],
                 "+".join(heroes[:team_size]), "+".join(heroes[team_size:]),
-                "+".join(str(int(a)) for a in sides[0]), "+".join(str(int(a)) for a in sides[1])])
+                "+".join(str(int(a)) for a in sides[0]), "+".join(str(int(a)) for a in sides[1]), "cut" if cut else "rules"])
 
 
 def fresh_totals(agent_count, mode_count):
     """Empty running totals, for the stretch between two reports."""
     return {
-        "matches": 0, "drawn": 0, "seconds": 0.0, "decisions": 0, "started": time.time(),
+        "matches": 0, "drawn": 0, "cut": 0, "seconds": 0.0, "decisions": 0, "started": time.time(),
         "mode_matches": np.zeros(mode_count, dtype=np.int64), "mode_drawn": np.zeros(mode_count, dtype=np.int64),
+        "mode_cut": np.zeros(mode_count, dtype=np.int64),
         "mode_seconds": np.zeros(mode_count),
         "played": np.zeros(agent_count, dtype=np.int64), "wins": np.zeros(agent_count, dtype=np.int64),
         "losses": np.zeros(agent_count, dtype=np.int64), "draws": np.zeros(agent_count, dtype=np.int64),
         "elims": np.zeros(agent_count, dtype=np.int64), "deaths": np.zeros(agent_count, dtype=np.int64),
-        "damage": np.zeros(agent_count), "healing": np.zeros(agent_count),
+        "damage": np.zeros(agent_count), "healing": np.zeros(agent_count), "hill": np.zeros(agent_count),
         "learned": np.zeros(agent_count, dtype=np.int64), "policy_loss": np.zeros(agent_count),
         "value_loss": np.zeros(agent_count), "entropy": np.zeros(agent_count), "value_fit": np.zeros(agent_count),
+        "skipped": np.zeros(agent_count, dtype=np.int64),
     }
 
 
@@ -525,7 +709,7 @@ def make_player(senses, actions, cfg, device):
     })
     torch.nn.init.orthogonal_(player["act"].weight, 0.01)        # start with no leaning toward any choice
     torch.nn.init.zeros_(player["act"].bias)
-    torch.nn.init.orthogonal_(player["judge"].weight, 1.0)
+    torch.nn.init.orthogonal_(player["judge"].weight, 0.01)     # start out judging every match even, not at random
     torch.nn.init.zeros_(player["judge"].bias)
     return player.to(device)
 
@@ -546,11 +730,23 @@ def log_spread(player):
 
 
 def chance_of(player, mean, leaning, moves, buttons):
-    """The logarithm of how likely this network was to make these choices, and how undecided it was (entropy)."""
+    """The logarithm of how likely this network was to make these choices, and how undecided it was (entropy).
+
+    Move amounts are drawn around `mean` and then squashed into -1..1 before
+    they are used (apply_actions). The chance is of the amount before the
+    squash; the squash would add the same term to the old and new chance, so
+    their ratio is unaffected. The entropy is of the moves after the squash,
+    estimated from one fresh draw: drawing wider only counts as more varied
+    while the squashed moves really are more varied, not once they pile up
+    at full speed."""
     logs = log_spread(player)
     chance = (-0.5 * ((moves - mean) / logs.exp()) ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=1)
     chance = chance - torch.nn.functional.binary_cross_entropy_with_logits(leaning, buttons, reduction="none").sum(dim=1)
-    undecided = (logs + 0.5 * math.log(2.0 * math.pi * math.e)).sum()
+    noise = torch.randn_like(mean)
+    drawn = mean + logs.exp() * noise
+    before = (-0.5 * noise ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=1)
+    squeeze = torch.log(1.0 - torch.tanh(drawn) ** 2 + 1e-6).sum(dim=1)
+    undecided = -(before - squeeze)
     undecided = undecided + torch.nn.functional.binary_cross_entropy_with_logits(
         leaning, torch.sigmoid(leaning), reduction="none").sum(dim=1)
     return chance, undecided
@@ -592,9 +788,16 @@ def learn(player, optimiser, cfg, data, number):
 
     data holds the last stretch of play for every seat: senses, actions, how
     likely each action was, `owner` (which player sat there at each decision),
-    `reset` (a new match began), the memory at the start, and for every
-    decision its `gain` (how much better the match went than the player
-    judged it would) and `target` (how it went, for the judge to learn).
+    `reset` (a new match began), `done` (the match ended), `active` (the hero
+    was alive and the match in play, so the inputs counted), the memory at
+    the start, and for every decision its `gain` (how much better the match
+    went than the player judged it would) and `target` (how it went, for the
+    judge to learn).
+
+    The judge learns from every decision. What the player does is adjusted
+    only from its active decisions, and only if at least one of its matches
+    ended in the stretch: with no result, the gains are the judge's own
+    noise, and steering by them would be steering by nothing.
     Returns the losses, or None if the player made no decisions.
     """
     settings = cfg.learning
@@ -603,8 +806,11 @@ def learn(player, optimiser, cfg, data, number):
     if seats.numel() == 0:
         return None
     count = mine.sum().clamp(min=1)
-    gains = data["gain"][mine]
-    centre, scale = gains.mean(), gains.std().clamp(min=1e-6) if gains.numel() > 1 else 1.0
+    steering = mine & (data["active"] > 0.5)
+    steer = bool((mine & (data["done"] > 0.5)).any()) and bool(steering.any())
+    gains = data["gain"][steering] if steer else data["gain"][mine]
+    centre = gains.mean()
+    scale = gains.std().clamp(min=0.05) if gains.numel() > 1 else torch.ones((), device=gains.device)
     judged, target = data["value"][mine], data["target"][mine]
     spread_of_target = target.var() if target.numel() > 1 else torch.zeros(())
     value_fit = float(1.0 - (target - judged).var() / spread_of_target) if float(spread_of_target) > 1e-12 else 0.0
@@ -615,41 +821,208 @@ def learn(player, optimiser, cfg, data, number):
         for part in order.chunk(min(int(settings.batches), seats.numel())):
             mask = mine[:, part].float()
             share = mask.sum().clamp(min=1.0)
+            live = steering[:, part].float() if steer else torch.zeros_like(mask)
+            live_share = live.sum().clamp(min=1.0)
             chance, undecided, value = replay_choices(player, data["senses"][:, part], data["memory"][part],
                                                       data["reset"][:, part], data["actions"][:, part])
             gain = (data["gain"][:, part] - centre) / scale
             ratio = (chance - data["chance"][:, part]).exp()
             held_back = torch.min(ratio * gain, ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip) * gain)
-            policy_loss = -(held_back * mask).sum() / share
+            policy_loss = -(held_back * live).sum() / live_share
             value_loss = (((value - data["target"][:, part]) ** 2) * mask).sum() / share
-            entropy = (undecided * mask).sum() / share
+            entropy = (undecided * live).sum() / live_share
             loss = policy_loss + settings.value_weight * value_loss - settings.entropy * entropy
             optimiser.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(player.parameters(), float(settings.max_gradient))
             optimiser.step()
-            sums["policy_loss"] += float(policy_loss)
-            sums["value_loss"] += float(value_loss)
-            sums["entropy"] += float(entropy)
+            sums["policy_loss"] += policy_loss.item()
+            sums["value_loss"] += value_loss.item()
+            sums["entropy"] += entropy.item()
             rounds += 1
     out = {name: total / max(1, rounds) for name, total in sums.items()}
     out["value_fit"] = value_fit
     out["decisions"] = int(count)
+    out["skipped"] = not steer
     return out
 
 
 # ----------------------------------------------------------------- check-ins
 
-def pick_device(wanted):
+def pick_devices(wanted, limit):
+    """The devices the networks run on: every graphics card PyTorch can see
+    (or the first `limit` of them), or the processor."""
     if wanted == "cpu":
-        return torch.device("cpu")
+        return [torch.device("cpu")]
     if torch.cuda.is_available():                       # AMD cards also answer here, through the ROCm build of PyTorch
-        return torch.device("cuda")
+        count = torch.cuda.device_count()
+        if limit:
+            count = min(count, limit)
+        return [torch.device("cuda", i) for i in range(count)]
     if wanted == "gpu":
         raise SystemExit("run.device is gpu, but PyTorch cannot see a graphics card. On an AMD card, install the ROCm "
                          "build of PyTorch.")
     print("PyTorch cannot see a graphics card: the networks will run on the processor, which is far slower")
-    return torch.device("cpu")
+    return [torch.device("cpu")]
+
+
+def new_buffers(rollout, seats, senses, actions):
+    """Room for one stretch of play, for every seat, in ordinary memory. It is
+    sent to the cards a player at a time when that player learns."""
+    return {
+        "senses": torch.zeros((rollout, seats, senses)),
+        "actions": torch.zeros((rollout, seats, actions)),
+        "chance": torch.zeros((rollout, seats)),
+        "value": torch.zeros((rollout, seats)),
+        "reward": torch.zeros((rollout, seats)),
+        "done": torch.zeros((rollout, seats)),
+        "active": torch.zeros((rollout, seats)),
+        "reset": torch.zeros((rollout, seats)),
+        "owner": torch.zeros((rollout, seats), dtype=torch.long),
+    }
+
+
+def stack_players(players, numbers):
+    """Copies of the weights of the players in `numbers`, stacked so one card
+    can run all of them at once: each network is still separate, the stack
+    only lets the card do their arithmetic side by side. Made again after
+    every round of learning."""
+    with torch.no_grad():
+        def stacked(read):
+            return torch.stack([read(players[n]).detach() for n in numbers]).contiguous()
+        out = {}
+        for name in ("read", "think", "after", "act", "judge"):
+            out[name + "_w"] = stacked(lambda p: p[name].weight.t())
+            out[name + "_b"] = stacked(lambda p: p[name].bias)[:, None, :]
+        out["ih_w"] = stacked(lambda p: p["memory"].weight_ih.t())
+        out["ih_b"] = stacked(lambda p: p["memory"].bias_ih)[:, None, :]
+        out["hh_w"] = stacked(lambda p: p["memory"].weight_hh.t())
+        out["hh_b"] = stacked(lambda p: p["memory"].bias_hh)[:, None, :]
+        out["logs"] = stacked(log_spread)[:, None, :]
+        return out
+
+
+def run_stacked(w, senses, memory):
+    """The same arithmetic as encode, the memory cell and decide, for a stack
+    of players: senses and memory are (players, seats, n)."""
+    seen = torch.relu(torch.baddbmm(w["think_b"], torch.relu(torch.baddbmm(w["read_b"], senses, w["read_w"])), w["think_w"]))
+    size = memory.shape[2]
+    gi = torch.baddbmm(w["ih_b"], seen, w["ih_w"])
+    gh = torch.baddbmm(w["hh_b"], memory, w["hh_w"])
+    reset = torch.sigmoid(gi[..., :size] + gh[..., :size])                  # the cell's gates, in PyTorch's order
+    keep = torch.sigmoid(gi[..., size:2 * size] + gh[..., size:2 * size])
+    fresh = torch.tanh(gi[..., 2 * size:] + reset * gh[..., 2 * size:])
+    memory = (1.0 - keep) * fresh + keep * memory
+    reading = torch.relu(torch.baddbmm(w["after_b"], memory, w["after_w"]))
+    out = torch.baddbmm(w["act_b"], reading, w["act_w"])
+    value = torch.baddbmm(w["judge_b"], reading, w["judge_w"])[..., 0]
+    return out[..., :MOVES], out[..., MOVES:], value, memory
+
+
+def act(stacks, groups, place, now, owner, memory, actions, chance, value):
+    """One decision for every seat. `now` (senses), `owner` (which player
+    sits there) and `memory` are tensors in ordinary memory, one row per seat;
+    each seat's choices, their chance and its judged value are written into
+    `actions`, `chance` and `value`, and its new memory into `memory`.
+
+    `groups` lists each card with the players whose networks it holds,
+    `stacks` their stacked weights, and `place` gives each player's card and
+    position on it. Each card runs all its players in one go (seats padded
+    to the busiest player's count), and every card is set working before any
+    result is read back, so the cards work at the same time."""
+    card, slot_of = place[0][owner], place[1][owner]
+    launched = []
+    for g, (device, numbers) in enumerate(groups):
+        at = (card == g).nonzero(as_tuple=True)[0]
+        if at.numel() == 0:
+            continue
+        who = slot_of[at]
+        order = torch.argsort(who, stable=True)
+        at, who = at[order], who[order]
+        counts = torch.bincount(who, minlength=len(numbers))
+        first = torch.cumsum(counts, 0) - counts
+        row = torch.arange(at.numel()) - first[who]
+        width = int(counts.max())
+        on = {"who": who.to(device), "row": row.to(device)}
+        senses = torch.zeros((len(numbers), width, now.shape[1]), device=device)
+        held = torch.zeros((len(numbers), width, memory.shape[1]), device=device)
+        senses[on["who"], on["row"]] = now[at].to(device)
+        held[on["who"], on["row"]] = memory[at].to(device)
+        w = stacks[g]
+        mean, leaning, judged, remembered = run_stacked(w, senses, held)
+        logs = w["logs"]
+        moves = mean + logs.exp() * torch.randn_like(mean)
+        buttons = torch.bernoulli(torch.sigmoid(leaning))
+        likely = (-0.5 * ((moves - mean) / logs.exp()) ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=2)
+        likely = likely - torch.nn.functional.binary_cross_entropy_with_logits(leaning, buttons, reduction="none").sum(dim=2)
+        picked = torch.cat([moves, buttons], dim=2)
+        launched.append((at, picked[on["who"], on["row"]], likely[on["who"], on["row"]], judged[on["who"], on["row"]],
+                         remembered[on["who"], on["row"]]))
+    for at, picked, likely, judged, remembered in launched:
+        actions[at] = picked.cpu()
+        chance[at] = likely.cpu()
+        value[at] = judged.cpu()
+        memory[at] = remembered.cpu()
+
+
+def learn_group(device, numbers, stream, players, optimisers, cfg, data):
+    """Every player in `numbers` learns, one after another, on `device`. Each
+    is sent only the seats it sat in. Runs in a thread of its own, on a
+    stream of its own, so play can use the same card meanwhile. Returns each
+    player's losses (None for a player that made no decisions)."""
+    results = {}
+    on_card = device.type == "cuda"
+    with torch.cuda.device(device) if on_card else contextlib.nullcontext():
+        with torch.cuda.stream(stream) if on_card else contextlib.nullcontext():
+            for number in numbers:
+                cols = (data["owner"] == number).any(dim=0).nonzero(as_tuple=True)[0]
+                if cols.numel() == 0:
+                    results[number] = None
+                    continue
+                mine = {name: data[name][:, cols].to(device) for name in TIME_MAJOR}
+                mine["memory"] = data["memory"][cols].to(device)
+                results[number] = learn(players[number], optimisers[number], cfg, mine, number)
+            if on_card:
+                stream.synchronize()
+    return results
+
+
+def start_learning(executor, groups, streams, players, optimisers, cfg, data):
+    """Set every card learning from one stretch of play. Returns the jobs, one per card."""
+    return [executor.submit(learn_group, device, numbers, stream, players, optimisers, cfg, data)
+            for (device, numbers), stream in zip(groups, streams)]
+
+
+def wrap_up(job, book, players, stacks, groups):
+    """Wait for a round of learning to end, count it, and give the networks
+    that play the weights just learned."""
+    since = book["since"]
+    for future in job:
+        for number, learned in future.result().items():
+            if learned is None:
+                continue
+            since["learned"][number] += 1
+            since["skipped"][number] += int(learned["skipped"])
+            for name in ("policy_loss", "value_loss", "entropy", "value_fit"):
+                since[name][number] += learned[name]
+    stacks[:] = [stack_players(players, numbers) for device, numbers in groups]
+    book["update"] += 1
+
+
+def check_in(folder, book, players, optimisers, cfg, senses, hours, matches_file):
+    """After each round of learning: the reports, the save and the kept copies, when they are due."""
+    update = book["update"]
+    if update % int(cfg.checkins.report_every) == 0:
+        write_reports(folder, book, players, book["decisions"], hours)
+        book["since"] = fresh_totals(len(book["labels"]), len(book["modes"]))
+        if matches_file is not None:
+            matches_file.flush()
+    if update % int(cfg.checkins.save_every) == 0:
+        save_run(folder, players, optimisers, book, senses, book["decisions"], hours)
+    if cfg.checkins.keep_every > 0 and update % int(cfg.checkins.keep_every) == 0:
+        torch.save({"players": [player.state_dict() for player in players], "labels": book["labels"],
+                    "rating": book["rating"].copy(), "update": update, "rest": np.array(book["rest"], dtype=np.float64)},
+                   folder / "frozen" / f"update_{update:06d}.pt")
 
 
 def save_run(folder, players, optimisers, book, senses, decisions, hours):
@@ -660,11 +1033,20 @@ def save_run(folder, players, optimisers, book, senses, decisions, hours):
         "optimisers": [optimiser.state_dict() for optimiser in optimisers],
         "rating": book["rating"].copy(), "update": book["update"], "serial": book["serial"], "round": book["round"],
         "matches": book["matches"], "decisions": decisions, "hours": hours, "senses": senses, "labels": book["labels"],
+        "rest": np.array(book["rest"], dtype=np.float64),
     }, temp)
     os.replace(temp, folder / "state.pt")
 
 
 def append_rows(path, header, rows):
+    """Add rows to a table, writing its header first if it is new. If the
+    file has different columns (written by an older version), it is kept
+    under a new name and a fresh table is started."""
+    if path.exists():
+        with open(path, newline="", encoding="utf-8") as f:
+            existing = next(csv.reader(f), None)
+        if existing is not None and existing != [str(h) for h in header]:
+            path.rename(path.with_name(path.stem + ".before" + path.suffix))
     new = not path.exists()
     with open(path, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -682,13 +1064,13 @@ def write_reports(folder, book, players, decisions, hours):
     average = since["seconds"] / max(1, matches)
     append_rows(folder / "progress.csv",
                 ["update", "hours", "matches_so_far", "decisions_so_far", "matches", "draw_share", "average_seconds",
-                 "decisions_per_second", "matches_per_day"],
+                 "decisions_per_second", "matches_per_day", "cut_short"],
                 [[update, round(hours, 3), book["matches"], decisions, matches, round(drawn, 4), round(average, 1),
-                  int(per_second), int(matches / took * 86400)]])
-    append_rows(folder / "modes.csv", ["update", "game_mode", "matches", "draw_share", "average_seconds"],
+                  int(per_second), int(matches / took * 86400), since["cut"]]])
+    append_rows(folder / "modes.csv", ["update", "game_mode", "matches", "draw_share", "average_seconds", "cut_short"],
                 [[update, mode["name"], int(since["mode_matches"][i]),
                   round(float(since["mode_drawn"][i]) / max(1, int(since["mode_matches"][i])), 4),
-                  round(float(since["mode_seconds"][i]) / max(1, int(since["mode_matches"][i])), 1)]
+                  round(float(since["mode_seconds"][i]) / max(1, int(since["mode_matches"][i])), 1), int(since["mode_cut"][i])]
                  for i, mode in enumerate(book["modes"])])
     rows = []
     for a, label in enumerate(book["labels"]):
@@ -699,15 +1081,18 @@ def write_reports(folder, book, players, decisions, hours):
                      round(since["elims"][a] / played, 2), round(since["deaths"][a] / played, 2),
                      round(since["policy_loss"][a] / learned, 5), round(since["value_loss"][a] / learned, 5),
                      round(since["entropy"][a] / learned, 4), round(since["value_fit"][a] / learned, 4),
-                     round(float(players[a]["spread"]["log"].detach().clamp(-3.0, 0.5).exp().mean()), 4)])
+                     round(float(players[a]["spread"]["log"].detach().clamp(-3.0, 0.5).exp().mean()), 4),
+                     int(since["skipped"][a]), round(float(book["rest"][a, 0]), 4), round(float(book["rest"][a, 2]), 4),
+                     round(since["hill"][a] / played, 4)])
     append_rows(folder / "players.csv",
                 ["update", "player", "label", "rating", "matches", "wins", "losses", "draws", "win_share", "damage_per_match",
                  "healing_per_match", "elims_per_match", "deaths_per_match", "policy_loss", "value_loss", "entropy",
-                 "value_fit", "move_spread"], rows)
+                 "value_fit", "move_spread", "updates_without_a_result", "sidestep_rest", "turn_rest",
+                 "hill_reward_per_match"], rows)
     best, worst = int(np.argmax(book["rating"])), int(np.argmin(book["rating"]))
     print(f"update {update}: {hours:.2f} hours, {book['matches']} matches so far; since the last report {matches} matches, "
           f"{drawn:.0%} drawn, average {average:.0f}s of play, {per_second:,.0f} decisions a second "
-          f"({matches / took * 86400:,.0f} matches a day)")
+          f"({matches / took * 86400:,.0f} matches a day)" + (f"; {since['cut']} cut short" if since["cut"] else ""))
     print(f"  top {book['labels'][best]} {book['rating'][best]:.0f}, bottom {book['labels'][worst]} {book['rating'][worst]:.0f}")
 
 
@@ -723,16 +1108,31 @@ def main():
     if agent_count < lobby:
         raise SystemExit(f"{agent_count} players is too few for matches of {lobby}")
     workers = int(cfg.run.workers) or max(1, (os.cpu_count() or 2) - 1)
-    per_worker, rollout = int(cfg.play.matches_per_worker), int(cfg.play.rollout)
-    matches_at_once = workers * per_worker
+    rollout = int(cfg.play.rollout)
+    if cfg.play.matches is not None:                    # a fixed number of matches, shared out between the workers
+        matches_at_once = int(cfg.play.matches)
+        workers = min(workers, matches_at_once)
+        share = [matches_at_once // workers + (1 if w < matches_at_once % workers else 0) for w in range(workers)]
+    else:
+        share = [int(cfg.play.matches_per_worker)] * workers
+        matches_at_once = sum(share)
+    firsts = [sum(share[:w]) for w in range(workers)]
     seats = matches_at_once * lobby
     senses, actions = int(spec["senses"]), int(spec["actions"])
 
     torch.manual_seed(int(cfg.run.seed))
-    device = pick_device(cfg.run.device)
-    if device.type != "cpu":
+    devices = pick_devices(cfg.run.device, int(cfg.run.gpus))
+    if devices[0].type != "cpu":
         torch.set_num_threads(1)                        # leave the processor to the matches
-    players = [make_player(senses, actions, cfg, device) for _ in range(agent_count)]
+    device_of = [devices[n % len(devices)] for n in range(agent_count)]       # players are dealt out to the cards in turn
+    groups = [(device, [n for n in range(agent_count) if device_of[n] == device]) for device in devices[:agent_count]]
+    card_of, slot_of = [0] * agent_count, [0] * agent_count
+    for g, (device, members) in enumerate(groups):
+        for k, n in enumerate(members):
+            card_of[n], slot_of[n] = g, k
+    place = (torch.tensor(card_of, dtype=torch.long), torch.tensor(slot_of, dtype=torch.long))    # each player's card, and its place on it
+    overlap = bool(cfg.play.overlap)
+    players = [make_player(senses, actions, cfg, device_of[n]) for n in range(agent_count)]
     optimisers = [torch.optim.Adam(player.parameters(), lr=float(cfg.learning.rate), eps=1e-5) for player in players]
     numbers = sum(p.numel() for p in players[0].parameters())
 
@@ -744,9 +1144,12 @@ def main():
     if agent_count > 24:
         print(f"  ... and {agent_count - 24} more")
     print("game modes, in equal numbers: " + ", ".join(m["name"] + " on " + m["map"] for m in spec["modes"]))
-    print(f"play: {workers} workers x {per_worker} matches = {matches_at_once} matches side by side, networks on {device}")
+    held_gb = rollout * seats * senses * 4 / 1e9 * (2 if overlap else 1)
+    print(f"play: {matches_at_once} matches side by side, shared between {workers} workers")
+    print("networks on " + ", ".join(f"{device} ({len(numbers)} players)" for device, numbers in groups)
+          + (", learning while the next stretch is played" if overlap else ""))
     print(f"each update: {rollout} decisions a seat, {rollout * seats:,} decisions in all "
-          f"({rollout * seats * senses * 4 / 1e9:.2f} GB held while learning); stops after update {cfg.run.updates}")
+          f"({held_gb:.2f} GB of memory held for them); stops after update {cfg.run.updates}")
     if args.plan:
         return
 
@@ -757,12 +1160,13 @@ def main():
         "rating": np.full(agent_count, float(cfg.ladder.rating_start)), "rng": None, "shared": game["shared"],
         "agent_count": agent_count, "lobby": lobby, "team_size": team_size, "change": float(cfg.ladder.rating_change),
         "modes": spec["modes"], "labels": labels, "team_names": spec["teams"], "folder": folder,
-        "matches_table": None, "since": fresh_totals(agent_count, len(spec["modes"])),
+        "matches_table": None, "since": fresh_totals(agent_count, len(spec["modes"])), "decisions": 0,
+        "rest": np.zeros((agent_count, MOVES)),
     }
-    decisions, hours_before = 0, 0.0
+    hours_before = 0.0
     state_path = folder / "state.pt"
     if state_path.exists():
-        state = torch.load(state_path, map_location=device, weights_only=False)
+        state = torch.load(state_path, map_location="cpu", weights_only=False)     # each network is then copied to its own card
         if len(state["players"]) != agent_count or int(state["senses"]) != senses or list(state["labels"]) != labels:
             raise SystemExit(f"{folder} holds a run with different players or senses. Use another run.folder, or delete that one.")
         for player, optimiser, weights, optimiser_state in zip(players, optimisers, state["players"], state["optimisers"]):
@@ -770,7 +1174,9 @@ def main():
             optimiser.load_state_dict(optimiser_state)
         book.update(rating=np.array(state["rating"], dtype=np.float64), update=int(state["update"]), serial=int(state["serial"]),
                     round=int(state["round"]), matches=int(state["matches"]))
-        decisions, hours_before = int(state["decisions"]), float(state["hours"])
+        book["decisions"], hours_before = int(state["decisions"]), float(state["hours"])
+        if state.get("rest") is not None:               # a save from before resting amounts has none: they start at nothing
+            book["rest"] = np.array(state["rest"], dtype=np.float64).reshape(agent_count, MOVES)
         print(f"carrying on {folder} from update {book['update']} ({book['matches']} matches played)")
     else:
         print(f"starting {folder}")
@@ -783,6 +1189,10 @@ def main():
             "roster": roster["heroes"], "teams": spec["teams"], "settings": cfg.model_dump(),
         }, indent=1, default=str), encoding="utf-8")
     book["rng"] = np.random.default_rng([int(cfg.run.seed), 2, book["serial"]])
+    stacks = [stack_players(players, numbers) for device, numbers in groups]   # what plays; remade after each round of learning
+    streams = [torch.cuda.Stream(device=device) if device.type == "cuda" else None for device, numbers in groups]
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(groups))
+    job = None                                                      # the round of learning under way, if any
 
     replay_builds, project = None, game_folder(cfg)
     if cfg.checkins.replay_every > 0:
@@ -796,17 +1206,14 @@ def main():
         (folder / "frozen").mkdir(exist_ok=True)
     matches_file = None
     if cfg.checkins.matches_table:
-        new = not (folder / "matches.csv").exists()
+        append_rows(folder / "matches.csv", match_columns(spec["teams"]), [])      # the header, if the table is new
         matches_file = open(folder / "matches.csv", "a", newline="", encoding="utf-8")
         book["matches_table"] = csv.writer(matches_file)
-        if new:
-            book["matches_table"].writerow(["match", "update", "game_mode", "seconds", "winner", "score_" + spec["teams"][0],
-                                            "score_" + spec["teams"][1], "heroes_" + spec["teams"][0], "heroes_" + spec["teams"][1],
-                                            "players_" + spec["teams"][0], "players_" + spec["teams"][1]])
 
     # ---- memory the workers and this process both see, and the workers themselves
     shapes = {"senses": (matches_at_once, lobby, senses), "actions": (matches_at_once, lobby, actions),
-              "rewards": (matches_at_once, lobby), "done": (matches_at_once,), "owner": (matches_at_once, lobby)}
+              "rewards": (matches_at_once, lobby), "done": (matches_at_once,), "owner": (matches_at_once, lobby),
+              "rest": (agent_count, MOVES)}
     held, blocks, area = {}, {}, {}
     for name, dtype in SHARED:
         size = int(np.prod(shapes[name])) * np.dtype(dtype).itemsize
@@ -814,6 +1221,10 @@ def main():
         blocks[name] = {"name": held[name].name, "shape": shapes[name], "dtype": np.dtype(dtype).str}
         area[name] = np.ndarray(shapes[name], dtype=dtype, buffer=held[name].buf)
         area[name][...] = 0
+    area["rest"][...] = book["rest"]
+    book["rest"] = area["rest"]                         # one copy, which the workers read
+    rest_rate = float(cfg.play.rest_rate)
+    resting = {"sum": np.zeros((agent_count, len(RESTED))), "count": np.zeros(agent_count, dtype=np.int64)}
     spawn = multiprocessing.get_context("spawn")
     conns, processes = [], []
     started = time.time()
@@ -821,110 +1232,99 @@ def main():
         for w in range(workers):
             ours, theirs = spawn.Pipe()
             process = spawn.Process(target=worker_loop, daemon=True,
-                                    args=(theirs, cfg, w * per_worker, per_worker, blocks, replay_builds, project))
+                                    args=(theirs, cfg, firsts[w], share[w], blocks, replay_builds, project))
             process.start()
             theirs.close()
             conns.append(ours)
             processes.append(process)
-        for conn in conns:
-            conn.send(("start", take_tasks(book, per_worker)))
+        for conn, count in zip(conns, share):
+            conn.send(("start", take_tasks(book, count)))
         serve(conns, book)
 
-        # ---- what is kept of one stretch of play, for every seat
-        kept = {
-            "senses": torch.zeros((rollout, seats, senses), device=device),
-            "actions": torch.zeros((rollout, seats, actions), device=device),
-            "chance": torch.zeros((rollout, seats), device=device),
-            "value": torch.zeros((rollout, seats), device=device),
-            "reward": torch.zeros((rollout, seats), device=device),
-            "done": torch.zeros((rollout, seats), device=device),
-            "reset": torch.zeros((rollout, seats), device=device),
-            "owner": torch.zeros((rollout, seats), dtype=torch.long, device=device),
-        }
-        memory = torch.zeros((seats, int(cfg.network.memory)), device=device)
-        fresh = torch.ones(seats, device=device)        # 1 where a new match has just begun, so the memory is cleared
+        # ---- room for a stretch of play (two with overlap: one played into while the other is learned from)
+        buffers = [new_buffers(rollout, seats, senses, actions) for _ in range(2 if overlap else 1)]
+        side = 0
+        memory = torch.zeros((seats, int(cfg.network.memory)))
+        fresh = torch.ones(seats)                       # 1 where a new match has just begun, so the memory is cleared
         discount, trace = float(cfg.learning.discount), float(cfg.learning.trace)
-        chosen = torch.zeros((seats, actions), device=device)
-        chance = torch.zeros(seats, device=device)
-        value = torch.zeros(seats, device=device)
+        target = int(cfg.run.updates)
 
-        while book["update"] < int(cfg.run.updates):
-            if cfg.checkins.replay_every > 0 and book["update"] % int(cfg.checkins.replay_every) == 0:
+        while True:
+            if job is not None and not overlap:         # without overlap, learning ends before play goes on
+                finished, job = job, None
+                wrap_up(finished, book, players, stacks, groups)
+                check_in(folder, book, players, optimisers, cfg, senses, hours_before + (time.time() - started) / 3600.0, matches_file)
+            under_way = 1 if job is not None else 0
+            if book["update"] + under_way >= target:
+                break
+            if cfg.checkins.replay_every > 0 and (book["update"] + under_way) % int(cfg.checkins.replay_every) == 0:
                 book["replay_due"] = True
+            buf = buffers[side]
             memory_at_start = memory.clone()
             # ---- play: every seat makes `rollout` decisions
             with torch.no_grad():
                 for t in range(rollout):
-                    now = torch.tensor(area["senses"]).reshape(seats, senses).to(device)
-                    owner = torch.tensor(area["owner"]).reshape(seats).long().to(device)
-                    memory = memory * (1.0 - fresh).unsqueeze(1)
-                    for number in range(agent_count):
-                        at = (owner == number).nonzero(as_tuple=True)[0]
-                        if at.numel() == 0:
-                            continue
-                        picked, how_likely, judged, remembered = choose(players[number], now[at], memory[at])
-                        chosen[at], chance[at], value[at], memory[at] = picked, how_likely, judged, remembered
-                    kept["senses"][t], kept["owner"][t], kept["reset"][t] = now, owner, fresh
-                    kept["actions"][t], kept["chance"][t], kept["value"][t] = chosen, chance, value
-                    area["actions"][...] = chosen.cpu().numpy().reshape(matches_at_once, lobby, actions)
+                    buf["senses"][t].copy_(torch.from_numpy(area["senses"]).reshape(seats, senses))
+                    buf["owner"][t].copy_(torch.from_numpy(area["owner"]).reshape(seats))
+                    buf["reset"][t].copy_(fresh)
+                    buf["active"][t].copy_(((buf["senses"][t][:, spec["alive_col"]] > 0.5)
+                                            & (buf["senses"][t][:, spec["playing_col"]] > 0.5)).float())
+                    memory.mul_((1.0 - fresh).unsqueeze(1))
+                    act(stacks, groups, place, buf["senses"][t], buf["owner"][t], memory,
+                        buf["actions"][t], buf["chance"][t], buf["value"][t])
+                    area["actions"][...] = buf["actions"][t].numpy().reshape(matches_at_once, lobby, actions)
+                    if rest_rate > 0:
+                        note_rest(resting, area["actions"], area["owner"], buf["active"][t].numpy(), area["rest"])
                     for conn in conns:
                         conn.send(("step", None))
                     serve(conns, book)
-                    kept["reward"][t] = torch.tensor(area["rewards"]).reshape(seats).to(device)
-                    fresh = torch.tensor(area["done"]).float().repeat_interleave(lobby).to(device)
-                    kept["done"][t] = fresh
+                    buf["reward"][t].copy_(torch.from_numpy(area["rewards"]).reshape(seats))
+                    fresh = torch.from_numpy(area["done"].astype(np.float32)).repeat_interleave(lobby)
+                    buf["done"][t].copy_(fresh)
+                if rest_rate > 0:                       # the workers are waiting, so nothing reads these meanwhile
+                    settle_rest(area["rest"], resting, rest_rate)
                 # ---- how each seat's match is judged to stand now, to score the last decisions against
-                now = torch.tensor(area["senses"]).reshape(seats, senses).to(device)
-                owner = torch.tensor(area["owner"]).reshape(seats).long().to(device)
+                now = torch.from_numpy(area["senses"]).reshape(seats, senses).clone()
+                owner = torch.from_numpy(area["owner"]).reshape(seats).long()
                 cleared = memory * (1.0 - fresh).unsqueeze(1)
-                standing = torch.zeros(seats, device=device)
-                for number in range(agent_count):
-                    at = (owner == number).nonzero(as_tuple=True)[0]
-                    if at.numel():
-                        picked, how_likely, judged, remembered = choose(players[number], now[at], cleared[at])
-                        standing[at] = judged
+                standing = torch.zeros(seats)
+                act(stacks, groups, place, now, owner, cleared, torch.zeros((seats, actions)), torch.zeros(seats), standing)
                 # ---- for every decision: how much better things went than the player judged they would
-                gain = torch.zeros((rollout, seats), device=device)
-                running = torch.zeros(seats, device=device)
+                gain = torch.zeros((rollout, seats))
+                running = torch.zeros(seats)
                 for t in reversed(range(rollout)):
-                    carries_on = 1.0 - kept["done"][t]
-                    ahead = kept["value"][t + 1] if t + 1 < rollout else standing
-                    surprise = kept["reward"][t] + discount * ahead * carries_on - kept["value"][t]
+                    carries_on = 1.0 - buf["done"][t]
+                    ahead = buf["value"][t + 1] if t + 1 < rollout else standing
+                    surprise = buf["reward"][t] + discount * ahead * carries_on - buf["value"][t]
                     running = surprise + discount * trace * carries_on * running
                     gain[t] = running
-            data = {"senses": kept["senses"], "actions": kept["actions"], "chance": kept["chance"], "value": kept["value"],
-                    "owner": kept["owner"], "reset": kept["reset"], "memory": memory_at_start, "gain": gain,
-                    "target": gain + kept["value"]}
+            data = {"senses": buf["senses"], "actions": buf["actions"], "chance": buf["chance"], "value": buf["value"],
+                    "owner": buf["owner"], "reset": buf["reset"], "done": buf["done"], "active": buf["active"],
+                    "memory": memory_at_start, "gain": gain,
+                    "target": gain + buf["value"]}
             book["since"]["decisions"] += rollout * seats
-            decisions += rollout * seats
+            book["decisions"] += rollout * seats
 
-            # ---- learn: each network from its own decisions
-            for number in range(agent_count):
-                learned = learn(players[number], optimisers[number], cfg, data, number)
-                if learned is not None:
-                    book["since"]["learned"][number] += 1
-                    for name in ("policy_loss", "value_loss", "entropy", "value_fit"):
-                        book["since"][name][number] += learned[name]
-            book["update"] += 1
+            # ---- learn: each network from its own decisions, on its own card
+            if job is not None:                         # with overlap: the round started last time ends first
+                finished, job = job, None
+                wrap_up(finished, book, players, stacks, groups)
+                check_in(folder, book, players, optimisers, cfg, senses, hours_before + (time.time() - started) / 3600.0, matches_file)
+            job = start_learning(executor, groups, streams, players, optimisers, cfg, data)
+            side = (side + 1) % len(buffers)
 
-            hours = hours_before + (time.time() - started) / 3600.0
-            if book["update"] % int(cfg.checkins.report_every) == 0:
-                write_reports(folder, book, players, decisions, hours)
-                book["since"] = fresh_totals(agent_count, len(spec["modes"]))
-                if matches_file is not None:
-                    matches_file.flush()
-            if book["update"] % int(cfg.checkins.save_every) == 0:
-                save_run(folder, players, optimisers, book, senses, decisions, hours)
-            if cfg.checkins.keep_every > 0 and book["update"] % int(cfg.checkins.keep_every) == 0:
-                torch.save({"players": [player.state_dict() for player in players], "labels": labels,
-                            "rating": book["rating"].copy(), "update": book["update"]},
-                           folder / "frozen" / f"update_{book['update']:06d}.pt")
-        save_run(folder, players, optimisers, book, senses, decisions, hours_before + (time.time() - started) / 3600.0)
+        if job is not None:
+            finished, job = job, None
+            wrap_up(finished, book, players, stacks, groups)
+            check_in(folder, book, players, optimisers, cfg, senses, hours_before + (time.time() - started) / 3600.0, matches_file)
+        save_run(folder, players, optimisers, book, senses, book["decisions"], hours_before + (time.time() - started) / 3600.0)
         print(f"done: update {book['update']}")
     except KeyboardInterrupt:
-        save_run(folder, players, optimisers, book, senses, decisions, hours_before + (time.time() - started) / 3600.0)
+        executor.shutdown(wait=True)                    # let any learning under way finish, so the save is whole
+        save_run(folder, players, optimisers, book, senses, book["decisions"], hours_before + (time.time() - started) / 3600.0)
         print(f"\nstopped at update {book['update']}; saved. Run the same command to carry on.")
     finally:
+        executor.shutdown(wait=True)
         for conn in conns:
             try:
                 conn.send(("stop", None))
@@ -936,6 +1336,7 @@ def main():
                 process.terminate()
         if matches_file is not None:
             matches_file.close()
+        book["rest"] = np.array(book["rest"])           # a copy of its own, so the shared memory can be let go
         area.clear()
         for block in held.values():
             try:

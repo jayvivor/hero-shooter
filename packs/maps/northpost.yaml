@@ -1,0 +1,50 @@
+# THE NORTH POST: a King of the Hill map, 60 by 52 metres.
+#
+# The hill sits in an alcove against the north wall, not in the middle. Both
+# teams come at it from the side.
+# Blue starts in the west, red in the east. Hill radius: 4 m.
+#
+# Both teams get the same map: the east half is the west half seen in a
+# mirror, so the hill can sit off the middle, on the north-south centre line.
+# The loader's symmetry check only knows half-turns, so it is not declared;
+# every piece here is placed so that it looks the same mirrored.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: northpost
+name: The North Post
+kit: dungeon
+
+layout: |
+  #######h#######
+  #######.#######
+  ######...######
+  ......-.-......
+  _......o......_
+  B_..c.....c.._R
+  B_..........._R
+  B_..b.....b.._R
+  _......o......_
+  ......-.-......
+  #.............#
+  ######...######
+  #######.#######
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  o: {place: [{piece: pillar}]}
+  "-": {place: [{piece: barrier_column}]}                  # low wall running east-west
+  c: {place: [{piece: crates}]}
+  b: {place: [{piece: barrel_large}]}
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  h: {floor: floor_wood, zone: {name: hill, radius: 4}}     # the hill
+
+walls:
+  pieces: [wall]         # one kind only: the mixed kinds are not mirror images
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 1

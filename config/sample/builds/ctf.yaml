@@ -1,0 +1,15 @@
+# A BUILD for Capture the Flag: the KayKit heroes, the capture ruleset and a
+# larger map with a flag spot and two goals. See builds/default.yaml for what
+# each key means, and packs/rulesets/capture/ruleset.yaml for the rules.
+
+schema: build/1
+name: Capture the Flag
+ruleset: capture           # packs/rulesets/capture
+map: longhall              # packs/maps/longhall.yaml
+
+teams:
+  blue: [bolt, cinder, vesper, barkeep, sir_block, brute]
+  red: [gravehook, shiv, marrow, tagalong, tombstone, ram]
+
+player: bolt
+tweaks: {}

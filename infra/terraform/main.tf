@@ -35,6 +35,7 @@ locals {
       SETTINGS       = var.settings
       RUN_FOLDER     = "/workspace/runs/${var.run_name}"
       STOP_WHEN_DONE = tostring(var.stop_when_done)
+      PUBLIC_KEY     = trimspace(file(pathexpand(var.ssh_public_key)))
     },
     var.sync_bucket == "" ? {} : {
       SYNC_BUCKET           = var.sync_bucket
@@ -80,7 +81,7 @@ resource "runpod_pod" "trainer" {
   image = var.image
 
   gpu_type_id            = var.gpu_type
-  gpu_count              = 1
+  gpu_count              = var.gpu_count
   cloud                  = var.cloud
   min_vcpu_count_per_gpu = var.min_vcpus
   data_center_ids        = local.on_network_volume ? [var.data_center] : null

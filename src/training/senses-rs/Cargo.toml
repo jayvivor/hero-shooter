@@ -1,0 +1,18 @@
+[package]
+name = "hssenses"
+version = "0.1.0"
+edition = "2021"
+description = "Batched wall checks for training senses, built on the hero shooter's Rust kernel without changing it."
+
+[lib]
+name = "hssenses"
+crate-type = ["cdylib"]
+
+[dependencies]
+heroshooter-kernel = { path = "../../kernel-rs" }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

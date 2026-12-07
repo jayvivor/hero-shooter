@@ -1,0 +1,60 @@
+# ARENA: a symmetric two-team map, about 64 by 44 metres.
+#
+# A map is a list of solids (upright boxes) plus spawn points.
+#   at     centre of the box's base, as [x, y, z]. y is up; the ground is y = 0.
+#   size   [width (x), height (y), depth (z)]
+#   yaw    optional turn around the vertical axis, in degrees
+#   mirror true = also place a copy on the opposite side of the map centre
+#   color  optional [r, g, b]
+# Blue spawns at the -x end, red at the +x end.
+
+schema: map/1
+id: arena
+name: Arena
+bounds: {min: [-32, -22], max: [32, 22]}     # play area, as [x, z]
+
+solids:
+  # outer walls
+  - {name: north wall, at: [0, 0, 22.5], size: [66, 6, 1]}
+  - {name: south wall, at: [0, 0, -22.5], size: [66, 6, 1]}
+  - {name: east wall, at: [32.5, 0, 0], size: [1, 6, 44]}
+  - {name: west wall, at: [-32.5, 0, 0], size: [1, 6, 44]}
+
+  # centre: a raised platform with a pillar, and steps on two sides
+  - {name: centre platform, at: [0, 0, 0], size: [8, 0.9, 8], color: [120, 125, 140]}
+  - {name: pillar, at: [0, 0.9, 0], size: [2, 3, 2], color: [150, 150, 165]}
+  - {name: step, at: [4.4, 0, 0], size: [0.8, 0.6, 6], mirror: true, color: [120, 125, 140]}
+  - {name: step, at: [5.2, 0, 0], size: [0.8, 0.3, 6], mirror: true, color: [120, 125, 140]}
+
+  # a wall shielding each spawn
+  - {name: spawn wall, at: [-22, 0, 0], size: [1, 3.5, 12], mirror: true}
+
+  # tall walls that split the middle into lanes
+  - {name: lane wall, at: [-11, 0, 9], size: [1, 3.5, 9], mirror: true}
+  - {name: angled wall, at: [-16, 0, -11], size: [8, 3.5, 1], yaw: 35, mirror: true}
+
+  # low cover: you can see and shoot over it
+  - {name: cover, at: [-6, 0, -8], size: [4, 1.2, 1], mirror: true, color: [150, 130, 100]}
+  - {name: cover, at: [-15, 0, -2], size: [1, 1.2, 4], mirror: true, color: [150, 130, 100]}
+  - {name: cover, at: [-5, 0, 14], size: [3, 1.2, 3], mirror: true, color: [150, 130, 100]}
+  - {name: cover, at: [-25, 0, 13], size: [3, 1.2, 1], mirror: true, color: [150, 130, 100]}
+
+  # a perch against the outer wall, with a crate to jump up from
+  - {name: perch, at: [-9, 0, -19.5], size: [8, 1.5, 5], mirror: true, color: [110, 135, 120]}
+  - {name: crate, at: [-4.2, 0, -19.5], size: [1.5, 0.75, 1.5], mirror: true, color: [150, 130, 100]}
+
+spawns:
+  blue:
+    - {at: [-28, 0, -7.5], yaw: 90}
+    - {at: [-28, 0, -4.5], yaw: 90}
+    - {at: [-28, 0, -1.5], yaw: 90}
+    - {at: [-28, 0, 1.5], yaw: 90}
+    - {at: [-28, 0, 4.5], yaw: 90}
+    - {at: [-28, 0, 7.5], yaw: 90}
+  red:
+    - {at: [28, 0, 7.5], yaw: -90}
+    - {at: [28, 0, 4.5], yaw: -90}
+    - {at: [28, 0, 1.5], yaw: -90}
+    - {at: [28, 0, -1.5], yaw: -90}
+    - {at: [28, 0, -4.5], yaw: -90}
+    - {at: [28, 0, -7.5], yaw: -90}

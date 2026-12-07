@@ -1,0 +1,48 @@
+# THE THRONE ROOM: a King of the Hill map, 68 by 36 metres.
+#
+# The hill is a 2 m dais you must stand on. Its only stairs face north and
+# south, away from both spawns.
+# Blue starts in the west, red in the east. Hill radius: 2.5 m.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml), so the hill is the centre square.
+# Drawn as a grid of 4 m squares; see undercroft.yaml for how grid maps work.
+
+schema: map/2
+id: throne
+name: The Throne Room
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  #...c.......b...#
+  ..P...P...P...P..
+  .......o.o.......
+  B_.:....v....:._R
+  B_.-....D....-._R
+  B_.:....v....:._R
+  .......o.o.......
+  ..P...P...P...P..
+  #...b.......c...#
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  P: {place: [{piece: pillar_decorated}]}
+  o: {place: [{piece: pillar}]}
+  "-": {place: [{piece: barrier_column}]}                  # low wall running east-west
+  ":": {place: [{piece: barrier_column, yaw: 90}]}         # low wall running north-south
+  c: {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  b: {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  v: {place: [{piece: stairs_half, at: [0, 0, -2], yaw: 0}]}      # stairs rising south
+  B: {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  D: {zone: {name: hill, radius: 2.5}, place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}, {piece: chest, at: [0, 2, 0], yaw: 90}]}   # the hill: a raised block
+
+walls:
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 656
