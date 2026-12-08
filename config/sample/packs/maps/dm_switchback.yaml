@@ -1,7 +1,8 @@
 # THE SWITCHBACK: a deathmatch map, 60 by 36 metres.
 #
-# Walls of rock reach in from both sides, so the way across bends back and forth.
-# Blue starts in the west, red in the east. Health packs: 1.
+# Walls of rock reach in from both sides, so the way across bends back and forth. The health packs are in the far bends.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,15 +14,15 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ....#..........
+  ....#..+.......
   ....#...#......
   ....#...#...#..
   B.......#...#.R
-  B_..c..+..c.._R
+  B_..c.....c.._R
   B.#...#.......R
   ..#...#...#....
   ......#...#....
-  ..........#....
+  .......+..#....
 
 legend:
   ".": {}

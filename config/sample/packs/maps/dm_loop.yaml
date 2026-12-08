@@ -1,7 +1,8 @@
 # THE LOOP: a deathmatch map, 52 by 36 metres.
 #
-# One corridor around a block of rock. There is always a way round behind someone.
-# Blue starts in the west, red in the east. Health packs: 2.
+# One corridor around a block of rock. Each health pack is in a dead-end pocket cut into the rock: easy to be caught in.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,15 +14,15 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ......+......
+  .............
   ..c.......b..
-  ...#######...
+  ...###+###...
   B..#######..R
   B_.#######._R
   B..#######..R
-  ...#######...
+  ...###+###...
   ..b.......c..
-  ......+......
+  .............
 
 legend:
   ".": {}

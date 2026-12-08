@@ -1,0 +1,50 @@
+# What a deathmatch run plays: Team Deathmatch on twenty maps.
+#
+# This is a run's build. It differs from the builds in ../../builds, which a
+# kernel reads directly, in two ways:
+#
+#   packs   is the name of content in the content bucket, not a folder. Send
+#           your config/packs there with:  control.py content push
+#           (To train on this computer with no bucket, write the folder
+#           instead:  packs: ../../packs)
+#   maps    lists several maps. Each match is played on one of them, in equal
+#           shares. Players are never told which.
+#
+# Give it to a run with:
+#   control.py start dm-v3 --settings config/training/learn_dm.yaml --build config/training/builds/dm.yaml
+# Edit it and give it again at any time: the run saves, restarts and carries on.
+
+schema: build/1
+name: Team Deathmatch
+packs: main
+# packs_hash: 0123456789ab     # optional: the content's hash (control.py content status). A run started on
+#                              # content with a different hash then warns you.
+ruleset: standard
+maps:
+  - undercroft
+  - dm_bastions
+  - dm_catacomb
+  - dm_causeway
+  - dm_cloister
+  - dm_colonnade
+  - dm_colosseum
+  - dm_crossing
+  - dm_depot
+  - dm_eight
+  - dm_field
+  - dm_gauntlet
+  - dm_hourglass
+  - dm_loop
+  - dm_pit
+  - dm_steps
+  - dm_switchback
+  - dm_trident
+  - dm_warren
+  - dm_yard
+
+teams:
+  blue: [bolt, cinder, vesper, barkeep, sir_block, brute]
+  red: [gravehook, shiv, marrow, tagalong, tombstone, ram]
+
+player: bolt
+tweaks: {}

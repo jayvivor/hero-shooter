@@ -39,13 +39,19 @@ locals {
       SETTINGS       = var.settings
       RUN_FOLDER     = "/workspace/runs/${var.run_name}"
       STOP_WHEN_DONE = tostring(var.stop_when_done)
-      PUBLIC_KEY     = trimspace(file(pathexpand(var.ssh_public_key)))
+    },
+    # Left out, RunPod sets PUBLIC_KEY itself, to every SSH key in the account's settings.
+    var.ssh_public_key == "" ? {} : {
+      PUBLIC_KEY = trimspace(file(pathexpand(var.ssh_public_key)))
     },
     var.sync_bucket == "" ? {} : {
       SYNC_BUCKET           = var.sync_bucket
       SYNC_ENDPOINT         = var.sync_endpoint
       AWS_ACCESS_KEY_ID     = var.sync_access_key
       AWS_SECRET_ACCESS_KEY = var.sync_secret_key
+    },
+    var.content_bucket == "" ? {} : {
+      CONTENT_BUCKET = var.content_bucket
     },
   )
 }

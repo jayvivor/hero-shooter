@@ -10,30 +10,12 @@
 
 run:
   folder: ../../../data/training/learn/runs/dm          # networks, progress and results are kept here; running again carries on from it
-  # Team Deathmatch only, on twenty maps: the Undercroft (../builds/default.yaml)
-  # and the nineteen in ../builds/dm/, from 36 by 28 metres to 84 by 60. Every
-  # map gets an equal share of the matches. Players are never told which map.
+  # What the run plays is a build of its own: Team Deathmatch on twenty maps,
+  # from 36 by 28 metres to 84 by 60. See builds/dm.yaml. On a pod the build is
+  # given beside these settings (control.py start RUN --settings ... --build ...),
+  # and this list is only used when it is not.
   builds:
-    - ../builds/default.yaml
-    - ../builds/dm/bastions.yaml
-    - ../builds/dm/catacomb.yaml
-    - ../builds/dm/causeway.yaml
-    - ../builds/dm/cloister.yaml
-    - ../builds/dm/colonnade.yaml
-    - ../builds/dm/colosseum.yaml
-    - ../builds/dm/crossing.yaml
-    - ../builds/dm/depot.yaml
-    - ../builds/dm/eight.yaml
-    - ../builds/dm/field.yaml
-    - ../builds/dm/gauntlet.yaml
-    - ../builds/dm/hourglass.yaml
-    - ../builds/dm/loop.yaml
-    - ../builds/dm/pit.yaml
-    - ../builds/dm/steps.yaml
-    - ../builds/dm/switchback.yaml
-    - ../builds/dm/trident.yaml
-    - ../builds/dm/warren.yaml
-    - ../builds/dm/yard.yaml
+    - builds/dm.yaml
   seed: 1
   workers: 0                      # processes playing matches; 0 = one per CPU core, less one for the networks
   updates: 100000                 # stop after this many rounds of play-then-learn; raise it and run again to go further

@@ -1,7 +1,8 @@
 # THE CAUSEWAY: a deathmatch map, 68 by 36 metres.
 #
-# A raised walkway cuts the map in two from north to south, with stairs up from both sides and both ends.
-# Blue starts in the west, red in the east. Health packs: 2.
+# A raised walkway cuts the map in two from north to south, with stairs up from both sides and both ends. The health packs are past its ends.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,7 +14,7 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ..+..............
+  ........+........
   ...b....v....c...
   ........H........
   B.....:.H.:.....R
@@ -21,7 +22,7 @@ layout: |
   B.....:.H.:.....R
   ........H........
   ...c....v....b...
-  ..............+..
+  ........+........
 
 legend:
   ".": {}

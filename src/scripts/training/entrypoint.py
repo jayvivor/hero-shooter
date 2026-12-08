@@ -8,8 +8,15 @@ bucket.py for the files). So a run is started, edited or stopped without
 rebuilding the image, restarting the pod or logging in to it:
 
     which run     any name; it is kept in RUNS_ROOT/<name> and in the bucket
-    its settings  `_control/settings/<name>.yaml` in the bucket. Paths in it
-                  are relative to the project folder.
+    its settings  `_control/settings/<name>.yaml` in the bucket: how it trains.
+    its builds    `_control/builds/<name>/*.yaml` in the bucket: what it plays
+                  (which content, ruleset, maps and teams). A run with none
+                  there plays the builds its settings list, as paths relative
+                  to the project folder.
+    its content   the packs a build names (`packs: main`), fetched from the
+                  content bucket when the run starts. Content can change
+                  between starts; the run writes down the hash of what it
+                  got each time, and says so when it is not what it had.
     its code      the code built into the image, or any branch, tag or commit
                   of the repository, fetched when the run starts. The Rust
                   kernel is the one in the image either way: if the fetched
@@ -27,12 +34,14 @@ the environment says: SCRIPT with SETTINGS, kept in RUN_FOLDER.
 
 Environment:
     SCRIPT          the script to run                (src/training/learn.py)
-    SETTINGS        settings to start from when the bucket has none for the run
-                                                     (config/training/learn.yaml)
+    SETTINGS        a settings file to start from when the bucket has none for
+                    the run (none: the image carries no settings of its own)
     RUN_FOLDER      the first run's folder           (/runs/deep). Other runs
                     are kept beside it, or in RUNS_ROOT if that is set.
     WORKERS         worker processes, overriding everything else
     SYNC_BUCKET     s3://bucket/folder to keep runs in and take orders from
+    CONTENT_BUCKET  s3://bucket to fetch game content from (same address and keys)
+    CONTENT_ROOT    where fetched content is kept    (/workspace/content)
     SYNC_ENDPOINT   the bucket's address, for anything that is not Amazon
                     (Google Cloud Storage: https://storage.googleapis.com)
     AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   the bucket's keys
@@ -66,6 +75,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bucket as files                                   # noqa: E402  (bucket.py, beside this file)
+import content                                           # noqa: E402
 import kernel_hash                                       # noqa: E402
 
 ROOT = Path.cwd()                                        # the project as built into the image (/game)
@@ -259,17 +269,107 @@ def settings_for(run, folder, root, store):
         data = from_project(yaml.safe_load(used.read_text(encoding="utf-8")) or {}, ROOT, ROOT)
         data.get("run", {}).pop("workers", None)        # it recorded the count for the machine it was on
         return yaml.safe_dump(data, sort_keys=False), "what the run last used"
-    seed = Path(os.environ.get("SETTINGS", "config/training/learn.yaml"))
-    seed = seed if seed.is_absolute() else ROOT / seed
-    if not seed.exists():
-        raise Refused(f"there are no settings for {run}: none in the bucket, none kept with the run, and {seed} is not in the image")
+    named = os.environ.get("SETTINGS", "")
+    seed = Path(named) if Path(named).is_absolute() else ROOT / named
+    if not named or not seed.is_file():
+        raise Refused(f"there are no settings for {run}: none in the bucket and none kept with the run. "
+                      f"Give it some: control.py start {run} --settings FILE --build FILE")
     data = from_project(yaml.safe_load(seed.read_text(encoding="utf-8")) or {}, seed.parent, ROOT)
     return yaml.safe_dump(data, sort_keys=False), f"{seed.name} in the image"
 
 
-def prepare_settings(text, run, folder, root):
-    """Check the settings, point them at the run's folder and this machine's
-    processors, and write the copy the script is given. Returns its path."""
+def builds_for(run, folder, store):
+    """The run's own builds, as files in its folder: the bucket's if it has
+    any for this run, else the ones kept from the last start. An empty list
+    means the run plays the builds its settings list."""
+    kept = Path(folder) / "builds"
+    if store is not None:
+        names = [n for n in store.names(files.builds_folder(run)) if n.endswith((".yaml", ".yml"))]
+        if names:
+            kept.mkdir(exist_ok=True)
+            for old in kept.iterdir():
+                if old.is_file() and old.name not in names:
+                    old.unlink()
+            for name in names:
+                (kept / name).write_text(store.get(f"{files.builds_folder(run)}/{name}") or "", encoding="utf-8")
+    return sorted(p for p in kept.iterdir() if p.suffix in (".yaml", ".yml")) if kept.is_dir() else []
+
+
+def content_wanted(build_paths):
+    """{content name: the hash a build expects, or None} for the builds that
+    name content instead of a packs folder beside them."""
+    wanted = {}
+    for path in build_paths:
+        try:
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as problem:
+            raise Refused(f"the build {Path(path).name} cannot be read: {problem}")
+        value = data.get("packs") if isinstance(data, dict) else None
+        if value is not None and not (Path(path).parent / str(value)).is_dir():
+            wanted[str(value)] = data.get("packs_hash") or wanted.get(str(value))
+    return wanted
+
+
+def fetch_content(wanted, folder, root):
+    """Fetch the content the builds name, and write down its hash with the
+    run. Returns ({name: hash}, warnings). Content is allowed to have
+    changed since the run last started: that is said, not refused."""
+    hashes, warnings = {}, []
+    if not wanted:
+        return hashes, warnings
+    try:
+        store = content.store()
+    except Exception as problem:
+        raise Refused(f"the content bucket cannot be used: {problem}")
+    record_path = Path(folder) / "content.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}
+    except ValueError:
+        record = {}
+    update = 0                                           # how far the run had got: the last line of progress.csv
+    try:
+        update = int((Path(folder) / "progress.csv").read_text(encoding="utf-8").strip().splitlines()[-1].split(",")[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    for name, expected in sorted(wanted.items()):
+        at = Path(root) / name
+        if store is not None:
+            try:
+                got = content.pull(store, name, at)
+            except LookupError as problem:
+                raise Refused(str(problem))
+        elif at.is_dir():
+            got = content.local_hash(at)                 # no content bucket: what is already here
+        else:
+            raise Refused(f"a build names the content {name}, but CONTENT_BUCKET is not set and {at} is not there")
+        entry = record.setdefault(name, {"hash": None, "history": []})
+        if entry["hash"] and entry["hash"] != got:
+            warnings.append(f"the content {name} has changed since this run last started ({entry['hash']} then, {got} now, "
+                            f"at update {update}): replays from before may not play back, and players meet changed rules or maps")
+        if expected and str(expected) != got:
+            warnings.append(f"a build expects the content {name} at {expected}, and it is {got}")
+        if entry["hash"] != got:
+            entry["history"].append({"hash": got, "since": now(), "update": update})
+        entry["hash"] = hashes[name] = got
+    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return hashes, warnings
+
+
+def keep_history(folder, text, build_paths, hashes):
+    """A copy of what this start was given, so it can be looked up later:
+    <run>/history/<time>/ holds the settings, the builds and the content's hashes."""
+    at = Path(folder) / "history" / datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (at / "builds").mkdir(parents=True, exist_ok=True)
+    (at / "settings.yaml").write_text(text, encoding="utf-8")
+    for path in build_paths:
+        shutil.copy2(path, at / "builds" / Path(path).name)
+    (at / "content.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
+
+
+def prepare_settings(text, run, folder, root, own_builds=()):
+    """Check the settings, point them at the run's folder, its builds and this
+    machine's processors, and write the copy the script is given. Returns
+    (its path, the worker count, the builds it will play)."""
     try:
         data = yaml.safe_load(text) or {}
     except yaml.YAMLError as problem:
@@ -277,10 +377,15 @@ def prepare_settings(text, run, folder, root):
     if not isinstance(data, dict):
         raise Refused(f"the settings for {run} are not a YAML mapping")
     section = data.setdefault("run", {})
-    missing = [b for b in section.get("builds") or [] if not (Path(b) if Path(b).is_absolute() else Path(root) / b).exists()]
+    if own_builds:
+        section["builds"] = [str(path) for path in own_builds]
+    listed = [Path(b) if Path(b).is_absolute() else Path(root) / b for b in section.get("builds") or []]
+    missing = [str(b) for b in listed if not b.exists()]
     if missing:
         raise Refused("these builds are not in the code this run uses: " + ", ".join(missing[:5])
-                      + ". Paths are relative to the project folder; a file that is not in the repository is only there with code: image.")
+                      + ". Give the run its own builds (control.py start RUN --build FILE), or use paths that are in the repository.")
+    if not listed:
+        raise Refused(f"{run} has no builds: give it some (control.py start {run} --build FILE)")
     section["folder"] = str(folder)
     if os.environ.get("WORKERS", "").isdigit():
         section["workers"] = int(os.environ["WORKERS"])
@@ -289,7 +394,7 @@ def prepare_settings(text, run, folder, root):
     (Path(folder) / "settings.yaml").write_text(text, encoding="utf-8")       # kept with the run, as it was given
     adjusted = Path(root) / f".run.{run}.yaml"
     adjusted.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    return adjusted, section["workers"]
+    return adjusted, section["workers"], listed
 
 
 # ----------------------------------------------------------------- supervisor
@@ -318,7 +423,7 @@ class Supervisor:
         self.handled, self.synced_at_request = None, None
         self.tail = collections.deque(maxlen=40)
         self.status = {"pod": env.get("RUNPOD_POD_ID"), "run": None, "state": "starting", "note": "", "since": now(),
-                       "code": None, "commit": None, "settings": None, "workers": None, "last_sync": None, "exit": None}
+                       "code": None, "commit": None, "settings": None, "content": None, "workers": None, "last_sync": None, "exit": None}
         self.status_sent, self.status_at = None, 0.0
         self.next_sync = time.time() + self.sync_seconds
         self.idle_since = time.time()
@@ -391,17 +496,27 @@ class Supervisor:
         if not script.exists():
             raise Refused(f"{script.relative_to(root)} is not in the code this run uses")
         text, origin = settings_for(run, folder, root, self.store)
-        adjusted, workers = prepare_settings(text, run, folder, root)
+        own_builds = builds_for(run, folder, self.store)
+        adjusted, workers, played = prepare_settings(text, run, folder, root, own_builds)
+        content_root = Path(os.environ.get("CONTENT_ROOT", "/workspace/content"))
+        hashes, warnings = fetch_content(content_wanted(played), folder, content_root)
+        keep_history(folder, text, played, hashes)
         say(f"==== {now()}: starting {run} with code {source}" + (f" ({commit[:12]})" if commit else "")
-            + f", settings from {origin}, {workers} workers ({usable_processors()} processors usable)")
+            + f", settings from {origin}, {len(played)} build" + ("" if len(played) == 1 else "s")
+            + (" of its own" if own_builds else " from its settings")
+            + "".join(f", content {name} at {value}" for name, value in hashes.items())
+            + f", {workers} workers ({usable_processors()} processors usable)")
+        for warning in warnings:
+            say(f"==== warning: {warning}")
         self.tail.clear()
         self.child = subprocess.Popen([sys.executable, str(script), str(adjusted)] + sys.argv[1:], cwd=str(root),
+                                      env=dict(os.environ, CONTENT_ROOT=str(content_root)),
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
         threading.Thread(target=self.watch, args=(self.child.stdout, folder / "train.log"), daemon=True).start()
         self.folder, self.started = folder, time.time()
         self.next_sync = time.time() + self.sync_seconds
-        self.report(force=True, state="running", note="", code=source, commit=commit, workers=workers,
-                    settings=hashlib.sha256(text.encode("utf-8")).hexdigest()[:12])
+        self.report(force=True, state="running", note="; ".join(warnings), code=source, commit=commit, workers=workers,
+                    settings=hashlib.sha256(text.encode("utf-8")).hexdigest()[:12], content=hashes)
 
     def stop(self, why):
         """Stop the script the way Ctrl+C would, so it saves; then copy the run to the bucket."""

@@ -1,7 +1,8 @@
 # THE COLOSSEUM: a deathmatch map, 84 by 60 metres.
 #
-# The largest: a wide round floor with pillars and low walls, and a health pack on each side.
-# Blue starts in the west, red in the east. Health packs: 2.
+# The largest: a wide round floor with pillars and low walls. The health packs are at the north and south ends.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,21 +14,21 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ######.........######
+  ######....+....######
   ####.............####
   ##.......c.........##
   #....P.........P....#
   .......-.....-.......
   ..b...............b..
   B........:.:........R
-  B_...+....P....+..._R
+  B_...b....P....b..._R
   B........:.:........R
   ..b...............b..
   .......-.....-.......
   #....P.........P....#
   ##.........c.......##
   ####.............####
-  ######.........######
+  ######....+....######
 
 legend:
   ".": {}

@@ -1,7 +1,8 @@
 # THE DEPOT: a deathmatch map, 52 by 36 metres.
 #
-# A storeroom crowded with crates and barrels. Cover every few steps.
-# Blue starts in the west, red in the east. Health packs: 2.
+# A storeroom crowded with crates and barrels. Cover every few steps. The health packs are at the north and south walls.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,15 +14,15 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  .c...b...c...
+  .c...b+..c...
   ...c...b...c.
   .b...c...b...
-  B..c...+...cR
+  B..c.......cR
   B_...c.c..._R
-  Bc...+...c..R
+  Bc.......c..R
   ...b...c...b.
   .c...b...c...
-  ...c...b...c.
+  ...c..+b...c.
 
 legend:
   ".": {}

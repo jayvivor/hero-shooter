@@ -1,7 +1,8 @@
 # THE BASTIONS: a deathmatch map, 68 by 44 metres.
 #
-# Each team has a raised block near its corner that looks out over the open middle.
-# Blue starts in the west, red in the east. Health packs: 1.
+# Each team has a raised block near its corner that looks out over the open middle. The health packs are at the north and south walls.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,17 +14,17 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  .................
+  ........+........
   ..HH......c......
   ..HH>............
   ...^......|......
   B...............R
-  B_.:....+....:._R
+  B_.:....P....:._R
   B...............R
   ......|......^...
   ............>HH..
   ......c......HH..
-  .................
+  ........+........
 
 legend:
   ".": {}
@@ -31,6 +32,7 @@ legend:
   "B": {floor: floor_wood, spawn: {team: blue, yaw: 90}}
   "R": {floor: floor_wood, spawn: {team: red, yaw: -90}}
   "c": {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  "P": {place: [{piece: pillar_decorated}]}
   ":": {place: [{piece: barrier_column, yaw: 90}]}        # low wall running north-south
   "|": {place: [{piece: wall, yaw: 90}]}                  # full wall running north-south
   "H": {place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a raised block, 2 m

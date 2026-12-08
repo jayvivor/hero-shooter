@@ -1,7 +1,8 @@
 # THE STEPS: a deathmatch map, 60 by 44 metres.
 #
-# A raised platform in the middle holds the health pack, with stairs up from every side, and a raised block in two corners.
-# Blue starts in the west, red in the east. Health packs: 1.
+# A raised platform in the middle with stairs up from every side, and a raised block in two corners. The health packs are down on the floor, north and south.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,17 +14,17 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ...............
+  .......+.......
   .<H.........c..
   ...............
   ......v.v......
   B.....HHH.....R
-  B_...<HTH<..._R
+  B_...<HHH<..._R
   B.....HHH.....R
   ......v.v......
   ...............
   ..c.........H<.
-  ...............
+  .......+.......
 
 legend:
   ".": {}
@@ -32,9 +33,9 @@ legend:
   "R": {floor: floor_wood, spawn: {team: red, yaw: -90}}
   "c": {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
   "H": {place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a raised block, 2 m
-  "T": {zone: {name: health, radius: 1.5}, place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a health pack on top of a raised block
   "<": {place: [{piece: stairs_half, at: [2, 0, 0], yaw: -90}]}    # stairs rising east (in the far half: west)
   "v": {place: [{piece: stairs_half, at: [0, 0, -2], yaw: 0}]}     # stairs rising south (in the far half: north)
+  "+": {floor: floor_wood, zone: {name: health, radius: 1.5}}      # a health pack
 
 # Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
 # and a hero that gets outside anyway is defeated.

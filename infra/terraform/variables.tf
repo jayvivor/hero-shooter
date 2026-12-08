@@ -58,9 +58,9 @@ variable "script" {
 }
 
 variable "settings" {
-  description = "The settings a new pod starts from when the bucket has none for the run, as a path inside the image."
+  description = "Settings a new pod starts from when the bucket has none for the run, as a path inside the image. The image carries none of its own, so leave this empty and give each run its settings through the bucket (control.py start RUN --settings FILE --build FILE)."
   type        = string
-  default     = "config/training/learn.yaml"
+  default     = ""
 }
 
 variable "run_name" {
@@ -77,6 +77,12 @@ variable "stop_when_done" {
 
 variable "sync_bucket" {
   description = "Optional: also keep a copy of the run in a bucket, e.g. s3://my-bucket/runs. Any S3-compatible store works, including Google Cloud Storage with HMAC keys."
+  type        = string
+  default     = ""
+}
+
+variable "content_bucket" {
+  description = "Where the game's content is fetched from (the packs a build names with `packs: main`), e.g. s3://my-content. It is reached at sync_endpoint with the same keys. Send content to it with: control.py content push"
   type        = string
   default     = ""
 }
@@ -102,7 +108,7 @@ variable "sync_secret_key" {
 }
 
 variable "ssh_public_key" {
-  description = "The public key to log in to the pod with, as a path on this computer. The pod trusts this key whatever keys your RunPod account has."
+  description = "Empty: the pod trusts the SSH keys in your RunPod account's settings (add one there for each computer; a pod picks them up when it starts). Or a path to one public key on this computer, which the pod then trusts instead of the account's."
   type        = string
-  default     = "~/.ssh/id_ed25519.pub"
+  default     = ""
 }

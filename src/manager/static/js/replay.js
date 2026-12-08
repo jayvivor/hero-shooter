@@ -218,6 +218,7 @@ async function open(name) {
   let text = `${track.note || name}. ${result} (${scores}), ${minutes(track.seconds)}.`;
   if (track.drifted !== null) text += ` Playback stopped matching the recording at tick ${track.drifted}, so what is drawn after that may be wrong.`;
   else if (!track.exact_build) text += " The build on this computer is not the exact one it was recorded with.";
+  if (track.content_note) text += " " + track.content_note;
   about.textContent = text;
   document.getElementById("seats").replaceChildren(...track.seats.map((seat) => el("li",
     { class: `team-${seat.team}` + (seat.seat === track.follow ? " followed" : "") },

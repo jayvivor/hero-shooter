@@ -61,6 +61,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import hskernel as hs
 import hssenses
 
+import builds
+
 class Strict(BaseModel):
     """A group of settings. A key the script does not know is an error."""
     model_config = ConfigDict(extra="forbid")
@@ -186,6 +188,8 @@ def load_settings(path):
         raise SystemExit(f"{path}:\n{problem}")
     cfg.run.folder = str((path.parent / cfg.run.folder).resolve())
     cfg.run.builds = [str((path.parent / build).resolve()) for build in cfg.run.builds]
+    # a run's build may name its content and list several maps: the kernels get one plain build per map
+    cfg.run.builds = builds.expand_all(cfg.run.builds, Path(cfg.run.folder) / "builds_used")
     return cfg
 
 

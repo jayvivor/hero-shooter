@@ -80,6 +80,7 @@ from pydantic import Field, ValidationError
 import hskernel as hs
 import hssenses
 
+import builds
 import evolve
 from evolve import Strict
 
@@ -206,6 +207,8 @@ def load_settings(path):
         raise SystemExit(f"{path}:\n{problem}")
     cfg.run.folder = str((path.parent / cfg.run.folder).resolve())
     cfg.run.builds = [str((path.parent / build).resolve()) for build in cfg.run.builds]
+    # a run's build may name its content and list several maps: the kernels get one plain build per map
+    cfg.run.builds = builds.expand_all(cfg.run.builds, Path(cfg.run.folder) / "builds_used")
     return cfg
 
 

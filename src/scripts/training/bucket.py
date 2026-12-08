@@ -5,6 +5,7 @@ settings.
     <bucket>/_control/desired.json            what should be running (written by control.py)
     <bucket>/_control/status.json             what is running (written by the pod)
     <bucket>/_control/settings/<run>.yaml     the settings of a run
+    <bucket>/_control/builds/<run>/*.yaml     the builds of a run (what it plays: content, ruleset, maps, teams)
 
 `<bucket>` is SYNC_BUCKET, the same place the runs themselves are copied to
 (s3://my-bucket/runs). A bucket can also be a plain folder, for trying things
@@ -26,6 +27,11 @@ STATES = ("running", "stopped", "off")      # off: stop the run, then stop the p
 
 def settings_key(run):
     return f"{CONTROL}/settings/{run}.yaml"
+
+
+def builds_folder(run):
+    """Where a run's builds are kept in the bucket: one file each."""
+    return f"{CONTROL}/builds/{run}"
 
 
 class Bucket:
@@ -92,6 +98,23 @@ class Bucket:
             os.replace(temp, path)
             return
         self.client.put_object(Bucket=self.name, Key=self.full(key), Body=text.encode("utf-8"))
+
+    def put_bytes(self, key, raw):
+        if self.local is not None:
+            path = self.local / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_name(path.name + ".writing")
+            temp.write_bytes(raw)
+            os.replace(temp, path)
+            return
+        self.client.put_object(Bucket=self.name, Key=self.full(key), Body=raw)
+
+    def delete(self, key):
+        """Remove a file. Nothing happens if it is not there."""
+        if self.local is not None:
+            (self.local / key).unlink(missing_ok=True)
+            return
+        self.client.delete_object(Bucket=self.name, Key=self.full(key))
 
     def names(self, folder):
         """The files directly inside a folder of the bucket, without the folder's name."""

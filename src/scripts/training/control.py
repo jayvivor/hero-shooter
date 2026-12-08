@@ -5,7 +5,10 @@ a few seconds.
 
     python src/scripts/training/control.py status
     python src/scripts/training/control.py runs
-    python src/scripts/training/control.py start koth-v4 --settings config/training/learn.yaml
+    python src/scripts/training/control.py content push                              (send config/packs to the content bucket)
+    python src/scripts/training/control.py content status                            (is the bucket's content what is on this computer?)
+    python src/scripts/training/control.py start dm-v3 --settings config/training/learn_dm.yaml --build config/training/builds/dm.yaml
+    python src/scripts/training/control.py start dm-v3 --build edited.yaml           (an edit to what it plays: it saves, restarts, carries on)
     python src/scripts/training/control.py start koth-v4 --settings ... --code main
     python src/scripts/training/control.py settings koth-v4 -o edit-me.yaml
     python src/scripts/training/control.py start koth-v4 --settings edit-me.yaml     (an edit: it saves, restarts, carries on)
@@ -17,6 +20,21 @@ a few seconds.
     python src/scripts/training/control.py pod off       (stop it at once, without waiting for a save)
     python src/scripts/training/control.py pod show
 
+A run is two things, both changed freely, even part-way through:
+
+    --settings   how it trains: players, senses, network, rewards
+    --build      what it plays: which content, ruleset, maps and teams. Give it
+                 more than once for a run that plays several (deathmatch and
+                 the hill, say). A build names its content (`packs: main`);
+                 the pod fetches that from the content bucket when the run
+                 starts. Without --build the run keeps the builds it has, or
+                 plays the builds its settings list.
+
+Content (the packs: heroes, maps, rulesets) is pushed on its own, with
+`content push`. It is not frozen: push a change and the next start of any run
+plays with it. Each run writes down the hash of the content it started with
+and warns when it has changed since.
+
 --code is where the run's Python comes from: `image` (what was built into the
 image, the default) or a branch, tag or commit of the repository, fetched
 when the run starts. The Rust kernel always comes from the image; the pod
@@ -27,6 +45,7 @@ What it needs to know is read from the environment, or from infra/control.env
 (lines of NAME=value; the file is not kept in git):
 
     SYNC_BUCKET              s3://bucket/folder, the same value the pod has
+    CONTENT_BUCKET           s3://bucket, where content is kept (same address and keys)
     SYNC_ENDPOINT            https://storage.googleapis.com for Google Cloud Storage
     AWS_ACCESS_KEY_ID        the bucket's keys
     AWS_SECRET_ACCESS_KEY
@@ -51,6 +70,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bucket as files                                   # noqa: E402  (bucket.py, beside this file)
+import content                                           # noqa: E402
 
 PROJECT = Path(__file__).resolve().parents[3]
 
@@ -76,11 +96,12 @@ def tracked(path):
         return None
 
 
-def read_settings(path, code):
+def read_settings(path, code, own_builds=False):
     """A local settings file as the text to put in the bucket: build paths
     made relative to the project folder, and the run's folder left out (the
     pod decides that). Stops if a build is missing here, and warns about
-    builds the pod will not have."""
+    builds the pod will not have. With own_builds the run has builds of its
+    own in the bucket, so the settings' list is left out."""
     path = Path(path).resolve()
     if not path.exists():
         raise SystemExit(f"settings file not found: {path}")
@@ -89,6 +110,8 @@ def read_settings(path, code):
         raise SystemExit(f"{path} is not a YAML mapping")
     run = data.setdefault("run", {})
     run.pop("folder", None)
+    if own_builds:
+        run.pop("builds", None)
     builds = []
     for build in run.get("builds") or []:
         at = Path(build)
@@ -138,11 +161,80 @@ def show(status, desired):
     print(f"pod {status.get('pod') or '?'}: {status.get('run')} is {status.get('state')} since {status.get('since')}"
           + (" [has not acted on the latest request yet]" if behind else ""))
     print(f"  code {status.get('code')}{commit}, {status.get('workers')} workers, last copied to the bucket: {status.get('last_sync') or 'not yet'}")
+    if status.get("content"):
+        print("  content " + ", ".join(f"{name} at {value}" for name, value in status["content"].items()))
     print(f"  reported {status.get('time')}")
     if status.get("note"):
         print(f"  note: {status['note']}")
     for line in (status.get("log") or [])[-12:]:
         print("    | " + line)
+
+
+def put_builds(store, run, paths):
+    """Make the bucket's builds for a run exactly these files."""
+    names = set()
+    for path in paths:
+        path = Path(path)
+        if not path.exists():
+            raise SystemExit(f"build not found: {path}")
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict) or not data.get("packs") or not (data.get("maps") or data.get("map")):
+            raise SystemExit(f"{path} is not a build: it needs packs and maps (or map)")
+        if path.name in names:
+            raise SystemExit(f"two builds are both called {path.name}; a run's builds need different file names")
+        if (path.parent / str(data["packs"])).is_dir():
+            print(f"warning: {path.name} points at a packs folder on this computer ({data['packs']}); the pod will only have it "
+                  f"at that same path. Name content instead (packs: main) and send it with: control.py content push")
+        store.put(f"{files.builds_folder(run)}/{path.name}", path.read_text(encoding="utf-8"))
+        names.add(path.name)
+    for old in store.names(files.builds_folder(run)):
+        if old not in names:
+            store.delete(f"{files.builds_folder(run)}/{old}")
+    print(f"{len(names)} build" + ("" if len(names) == 1 else "s") + f" for {run} put in the bucket")
+
+
+def content_command(args, runs):
+    """content push | status | list | pull"""
+    store = content.store()
+    if store is None:
+        raise SystemExit("set CONTENT_BUCKET (s3://bucket, or a folder on this computer) in the environment or infra/control.env")
+    if args.action == "list":
+        for name in store.folders():
+            listed = content.manifest(store, name)
+            if listed:
+                print(f"{name}   {listed.get('hash')}   pushed {listed.get('pushed')}   {len(listed.get('files') or {})} files")
+        return
+    folder = Path(args.folder) if args.folder else PROJECT / "config" / "packs"
+    if args.action == "pull":
+        value = content.pull(store, args.name, folder, rules_only=False)
+        print(f"{folder} is now the content {args.name} at {value}")
+        return
+    if not folder.is_dir():
+        raise SystemExit(f"{folder} is not there: say where the packs are with --from")
+    here = content.survey(folder)
+    listed = content.manifest(store, args.name) or {}
+    differences = content.changed(listed.get("files") or {}, here)
+    rules = [line for line in differences if line.endswith(content.RULES)]
+    if args.action == "status":
+        print(f"the bucket's {args.name}: {listed.get('hash') or 'not there yet'}" + (f", pushed {listed['pushed']}" if listed.get("pushed") else ""))
+        print(f"this computer ({folder}): {content.hash_of(here)}")
+    if not differences:
+        print("they are the same")
+        return
+    for line in differences[:40]:
+        print("  " + line)
+    if len(differences) > 40:
+        print(f"  ... and {len(differences) - 40} more")
+    if args.action == "status":
+        print(f"{len(differences)} files differ" + ("" if rules else "; none of them is read by the rules, so the hash is the same"))
+        return
+    new, old = content.push(store, args.name, folder)
+    print(f"pushed {args.name}: {len(differences)} files; hash {old or 'none'} -> {new}")
+    status = runs.get_json(files.STATUS) if runs is not None else None
+    using = (status or {}).get("content") or {}
+    if new != old and status and status.get("state") == "running" and using.get(args.name) not in (None, new):
+        print(f"{status.get('run')} is running on {args.name} at {using[args.name]}. It keeps playing that until it is restarted "
+              f"(control.py restart), and will then warn that its content changed.")
 
 
 def wait_for(store, stamp, seconds):
@@ -202,6 +294,7 @@ def main():
     start = commands.add_parser("start", help="start a run, or restart it with new settings or code")
     start.add_argument("run")
     start.add_argument("--settings", help="a settings file on this computer; needed the first time a run is started")
+    start.add_argument("--build", action="append", default=[], help="a build file on this computer: what the run plays. Repeat for several")
     start.add_argument("--code", help="image, or a branch, tag or commit (default: what the run used last, else image)")
     start.add_argument("--script", help="the script to run, e.g. src/training/evolve.py (default: the pod's SCRIPT)")
     restart = commands.add_parser("restart", help="restart the current run as it is (new code on its branch is picked up)")
@@ -212,6 +305,10 @@ def main():
     settings = commands.add_parser("settings", help="print a run's settings, or save them to a file to edit")
     settings.add_argument("run")
     settings.add_argument("-o", "--out")
+    packs = commands.add_parser("content", help="the game content in the content bucket")
+    packs.add_argument("action", choices=["push", "status", "list", "pull"])
+    packs.add_argument("--name", default="main", help="which content (default: main)")
+    packs.add_argument("--from", "--to", dest="folder", help="the packs folder on this computer (default: config/packs)")
     pod = commands.add_parser("pod", help="the pod itself, through RunPod")
     pod.add_argument("action", choices=["on", "off", "show"])
     args = parser.parse_args()
@@ -226,6 +323,10 @@ def main():
             runpod("POST", "/start" if args.action == "on" else "/stop")
             print("asked RunPod to turn the pod " + args.action
                   + ("; it reads the bucket once it is up and does what was last asked" if args.action == "on" else ""))
+        return
+
+    if args.command == "content":
+        content_command(args, files.Bucket() if os.environ.get("SYNC_BUCKET") else None)
         return
 
     store = files.Bucket()
@@ -256,8 +357,11 @@ def main():
         desired = store.get_json(files.DESIRED) or {}
         same_run = desired.get("run") == args.run
         code = args.code or (desired.get("code") if same_run else None) or "image"
+        own_builds = bool(args.build) or bool(store.names(files.builds_folder(args.run)))
+        if args.build:
+            put_builds(store, args.run, args.build)
         if args.settings:
-            store.put(files.settings_key(args.run), read_settings(args.settings, code))
+            store.put(files.settings_key(args.run), read_settings(args.settings, code, own_builds))
             print(f"settings for {args.run} put in the bucket")
         elif store.get(files.settings_key(args.run)) is None and args.run not in store.folders():
             raise SystemExit(f"{args.run} is a new run: give it settings with --settings")

@@ -25,6 +25,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -36,7 +37,10 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 sys.path.insert(0, str(PROJECT / "src" / "scripts" / "training"))
 sys.path.insert(0, str(PROJECT / "src"))
+sys.path.insert(0, str(PROJECT / "src" / "training"))
 import bucket as files                                   # noqa: E402
+import builds as run_builds                              # noqa: E402  (src/training/builds.py)
+import content                                           # noqa: E402
 import control                                           # noqa: E402
 
 CACHE = PROJECT / "data" / "manager"
@@ -251,11 +255,49 @@ def api_replays(run):
     return jsonify(replays=sorted(names, reverse=True), count=len(names))
 
 
-def find_build(header):
+PACKS = PROJECT / "config" / "packs"                     # the content this computer has
+
+
+def own_builds(run):
+    """A run's own builds, made into plain ones that point at this computer's
+    packs. They are fetched from the run's folder in the bucket."""
+    kept = CACHE / run / "builds"
+    kept.mkdir(parents=True, exist_ok=True)
+    for name in store().names(f"{run}/builds"):
+        if name.endswith((".yaml", ".yml")):
+            (kept / name).write_text(store().get(f"{run}/builds/{name}") or "", encoding="utf-8")
+    try:
+        return [Path(p) for p in run_builds.expand_all(sorted(kept.glob("*.y*ml")), CACHE / run / "builds_used", packs=PACKS)]
+    except SystemExit:
+        return []
+
+
+def content_note(run, name):
+    """A warning if a replay was recorded on content that is not what this
+    computer has now, or None. A run writes down its content's hash each time
+    it starts; replays are named by the update they were saved at."""
+    record = store().get_json(f"{run}/content.json")
+    found = re.search(r"(\d{3,})", name)
+    if not record or not PACKS.is_dir():
+        return None
+    update, here, notes = (int(found.group(1)) if found else None), content.local_hash(PACKS), []
+    for label, entry in record.items():
+        history = entry.get("history") or []
+        then = [h for h in history if update is None or h.get("update", 0) < update] or history[:1]
+        recorded = then[-1]["hash"] if then else entry.get("hash")
+        if recorded and recorded != here:
+            notes.append(f"It was recorded on the content {label} at {recorded}; config/packs on this computer is {here}, "
+                         f"so it may not play back as it happened.")
+    return " ".join(notes) or None
+
+
+def find_build(header, run=None):
     """The build file on this computer that a replay was played with."""
     from heroshooter.replay import fingerprint
     from heroshooter.packs import load_build
     name, candidates = header.get("build"), []
+    if run is not None:
+        candidates += [path for path in own_builds(run) if path.name == name]
     for path in sorted((PROJECT / "config").rglob(str(name))):
         if "builds" in path.parts:
             candidates.append(path)
@@ -279,13 +321,13 @@ def zone_of(pack, name):
     return None
 
 
-def make_track(path, every=6):
+def make_track(path, every=6, run=None):
     """Play a replay again and write down where everything was, `every` ticks apart."""
     from heroshooter.packs import create_world
     from heroshooter.replay import Replay
     replay = Replay(path)
     header = replay.header
-    build, exact = find_build(header)
+    build, exact = find_build(header, run)
     if build is None:
         raise FileNotFoundError(f"the build this replay was played with ({header.get('build')}) is not under config/ on this computer")
     pack = replay.load_pack(build)
@@ -341,7 +383,9 @@ def api_replay(run, name):
         abort(400, description=f"{name} is not a replay's name")
     folder = CACHE / run / "replays"
     folder.mkdir(parents=True, exist_ok=True)
-    local, track = folder / name, folder / (name + ".track.json")
+    # played back on this computer's content, so a change to it means playing the replay again
+    here = content.local_hash(PACKS) if PACKS.is_dir() else "none"
+    local, track = folder / name, folder / f"{name}.{here}.track.json"
     if track.exists():
         return app.response_class(track.read_text(encoding="utf-8"), mimetype="application/json")
     if not local.exists():
@@ -350,7 +394,8 @@ def api_replay(run, name):
             abort(404, description=f"{name} is not in the bucket")
         local.write_bytes(raw)
     try:
-        data = make_track(local)
+        data = make_track(local, run=run)
+        data["content_note"] = content_note(run, name)
     except FileNotFoundError as problem:
         abort(404, description=str(problem))
     except Exception as problem:

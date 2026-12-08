@@ -5,14 +5,19 @@
 #
 #   docker buildx bake train
 #
-# The image only has to be rebuilt when the Rust kernel, the senses helper or
-# the Python packages change. Settings, and the Python code if you want, reach
-# a running pod through the bucket instead: src/scripts/training/control.py.
+# The image is the game's code and nothing to play it on: no heroes, maps,
+# rulesets or settings are in it. It only has to be rebuilt when the Rust
+# kernel, the senses helper or the Python packages change. Everything else
+# reaches a running pod through buckets (src/scripts/training/control.py):
+# the content from the content bucket, and each run's settings and builds,
+# and the Python code if you want, from the runs bucket.
 #
 # Run it on a machine with an NVIDIA card and the NVIDIA container toolkit:
 #
 #   docker run --rm --gpus all --shm-size=4g -v /somewhere/runs:/runs \
-#     -e SETTINGS=config/training/learn.yaml hero-train
+#     -e SYNC_BUCKET=... -e CONTENT_BUCKET=... hero-train
+#
+# (Both buckets can be plain folders mounted into the container.)
 #
 # --shm-size matters: the workers hand senses to the networks through shared
 # memory, and Docker's default allowance (64 MB) is too small for many workers.
@@ -56,7 +61,6 @@ WORKDIR /game
 COPY src/heroshooter ./src/heroshooter
 COPY src/training ./src/training
 COPY src/scripts/training ./src/scripts/training
-COPY config ./config
 COPY --from=kernel /build/.kernel_hash ./.kernel_hash
 # which commit the image was built from, if the build was told (docker-bake.hcl passes it)
 ARG COMMIT=""
@@ -66,7 +70,6 @@ ENV PYTHONUNBUFFERED=1 \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility \
     SCRIPT=src/training/learn.py \
-    SETTINGS=config/training/learn.yaml \
     RUN_FOLDER=/runs/deep
 VOLUME /runs
 ENTRYPOINT ["python", "src/scripts/training/entrypoint.py"]

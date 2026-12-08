@@ -1,7 +1,8 @@
 # THE CROSSING: a deathmatch map, 52 by 52 metres.
 #
-# Two wide halls that cross. Fights collect in the middle, around the health pack.
-# Blue starts in the west, red in the east. Health packs: 1.
+# Two wide halls that cross. Fights collect in the middle; the health packs are at the far ends of the north and south hall.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,19 +14,19 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ####.....####
-  ####..c..####
+  ####..+..####
+  ####.c...####
   ####.....####
   ####.-.-.####
   ....b...P....
   B...........R
-  B_..|.+.|.._R
+  B_..|.P.|.._R
   B...........R
   ....P...b....
   ####.-.-.####
   ####.....####
-  ####..c..####
-  ####.....####
+  ####...c.####
+  ####..+..####
 
 legend:
   ".": {}

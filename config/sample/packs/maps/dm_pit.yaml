@@ -1,7 +1,8 @@
 # THE PIT: a deathmatch map, 36 by 28 metres.
 #
-# The smallest: one open room with a health pack in the middle. Nowhere to hide for long.
-# Blue starts in the west, red in the east. Health packs: 1.
+# The smallest: one open room. The health packs are at the north and south walls, a few steps out of the fight.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,13 +14,13 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ...c.....
+  ...c+....
   ......b..
   B..P....R
-  B.:.+.:.R
+  B.:...:.R
   B....P..R
   ..b......
-  .....c...
+  ....+c...
 
 legend:
   ".": {}

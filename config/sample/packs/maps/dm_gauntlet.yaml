@@ -1,7 +1,8 @@
-# THE GAUNTLET: a deathmatch map, 84 by 20 metres.
+# THE GAUNTLET: a deathmatch map, 84 by 28 metres.
 #
-# One long narrow hall. The only way to the enemy is straight at them.
-# Blue starts in the west, red in the east. Health packs: 1.
+# One long narrow hall: the only way to the enemy is straight at them. Each health pack is in a pocket off the middle of the hall.
+# Blue starts in the west, red in the east. Two health packs, each off the line
+# between the spawns and as far from one team as from the other.
 #
 # Both teams get the same map: the far half is the near half turned half a
 # circle (see undercroft.yaml, which also explains how grid maps work).
@@ -13,11 +14,13 @@ kit: dungeon
 symmetry: half-turn
 
 layout: |
-  ....c.....P.....b....
+  ##########+##########
+  ....c....P......b....
   B......:.....:......R
-  B_..-.....+.....-.._R
+  B_..-...........-.._R
   B......:.....:......R
-  ....b.....P.....c....
+  ....b......P....c....
+  ##########+##########
 
 legend:
   ".": {}

@@ -27,8 +27,11 @@
 #   TF_STATE_BUCKET     the bucket Terraform's state is kept in      } the backend is written from
 #   TF_STATE_PREFIX     the folder in it: terraform/runpod-state     } these two; it is never committed
 #   TERRAFORM_TFVARS    the whole text of the .tfvars file you apply with on your own computer
-#                       (gpu_type, sync_bucket, the bucket keys and so on), so CI plans the same pod
-#   SSH_PUBLIC_KEY      the public key the pod trusts: the one line of your id_ed25519.pub
+#                       (gpu_type, gpu_count, sync_bucket, content_bucket, the bucket keys and so on),
+#                       so CI plans the same pod. Keep it in step with that file: a stale copy here
+#                       makes the plan show changes, and an apply from here would undo yours.
+#
+# The pod trusts the SSH keys in your RunPod account, so none is needed here.
 #
 # To make applying wait for your approval: Settings > Environments > production > Required reviewers.
 
@@ -119,6 +122,27 @@ jobs:
           python -c "import hskernel, hssenses; m = hskernel.Match(hskernel.load('config/builds/dm/pit.yaml'), seed=1); m.step(600); print('packs', m.packs, 'scores', m.scores)"
           python -m compileall -q src/training src/scripts src/manager src/heroshooter
 
+      - name: Content and a run's build, the way a pod gets them
+        # push the packs to a folder standing in for the content bucket, fetch them back as a pod would,
+        # turn the sample run build into one plain build per map, and load every one with the Rust kernel
+        env:
+          CONTENT_BUCKET: ${{ runner.temp }}/content-bucket
+          CONTENT_ROOT: ${{ runner.temp }}/content
+        run: |
+          python src/scripts/training/control.py --env /dev/null content push --from config/packs
+          python - <<'PY'
+          import os, sys
+          sys.path[:0] = ["src/scripts/training", "src/training"]
+          import builds, content, hskernel
+          root = os.environ["CONTENT_ROOT"]
+          fetched = content.pull(content.store(), "main", os.path.join(root, "main"))
+          assert fetched == content.local_hash("config/packs"), "what was fetched is not what was pushed"
+          plain = builds.expand_all(["config/training/builds/dm.yaml"], os.path.join(root, "builds_used"))
+          for path in plain:
+              hskernel.Match(hskernel.load(path), seed=1).step(60)
+          print(f"content main at {fetched}: {len(plain)} maps load and play")
+          PY
+
   # ------------------------------------------------------------------ image
   image:
     name: Training image
@@ -147,9 +171,9 @@ jobs:
             pull_request) build=true ;;                     # prove it still builds; nothing is pushed
             workflow_dispatch) if [ "$ASKED" = "true" ]; then build=true; push=true; fi ;;
             push)
-              # only what is baked into the image; Python code and settings reach a pod through the bucket
+              # only what is baked into the image; content, settings, builds and Python code reach a pod through buckets
               if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE" 2>/dev/null \
-                 || git diff --name-only "$BEFORE" HEAD | grep -qE '^(src/kernel-rs/|src/training/senses-rs/|config/sample/|train\.Dockerfile$|docker-bake\.hcl$)'; then
+                 || git diff --name-only "$BEFORE" HEAD | grep -qE '^(src/kernel-rs/|src/training/senses-rs/|train\.Dockerfile$|docker-bake\.hcl$)'; then
                 build=true; push=true
               fi ;;
           esac
@@ -163,10 +187,6 @@ jobs:
       - name: Make room                                   # PyTorch and its NVIDIA libraries are several gigabytes
         if: steps.name.outputs.build == 'true'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
-      - name: Put the sample config in place
-        if: steps.name.outputs.build == 'true'
-        run: cp -r config/sample/. config/
 
       - uses: docker/setup-buildx-action@v4
         if: steps.name.outputs.build == 'true'
@@ -184,7 +204,7 @@ jobs:
           IMAGE: ${{ steps.name.outputs.image }}
           COMMIT: ${{ github.sha }}
         with:
-          source: .                                       # this folder as it is now, with config/ in it
+          source: .
           targets: train
           push: ${{ steps.name.outputs.push == 'true' }}
           # layers are kept in the registry between builds, so PyTorch is not downloaded and sent every time
@@ -219,11 +239,9 @@ jobs:
       - name: Write what is not committed
         env:
           TERRAFORM_TFVARS: ${{ secrets.TERRAFORM_TFVARS }}
-          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
         run: |
           printf 'terraform {\n  backend "gcs" {}\n}\n' > backend.tf        # which bucket is given to init, below
           printf '%s\n' "$TERRAFORM_TFVARS" > ci.auto.tfvars
-          mkdir -p ~/.ssh && printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/id_ed25519.pub
       - name: Init
         run: terraform init -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" -backend-config="prefix=${{ secrets.TF_STATE_PREFIX }}"
       - run: terraform validate
@@ -271,11 +289,9 @@ jobs:
       - name: Write what is not committed
         env:
           TERRAFORM_TFVARS: ${{ secrets.TERRAFORM_TFVARS }}
-          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
         run: |
           printf 'terraform {\n  backend "gcs" {}\n}\n' > backend.tf
           printf '%s\n' "$TERRAFORM_TFVARS" > ci.auto.tfvars
-          mkdir -p ~/.ssh && printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/id_ed25519.pub
       - name: Init
         run: terraform init -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" -backend-config="prefix=${{ secrets.TF_STATE_PREFIX }}"
       - uses: google-github-actions/setup-gcloud@v3
