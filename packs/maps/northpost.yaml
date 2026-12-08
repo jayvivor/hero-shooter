@@ -41,7 +41,11 @@ legend:
   R: {floor: floor_wood, spawn: {team: red, yaw: -90}}
   h: {floor: floor_wood, zone: {name: hill, radius: 4}}     # the hill
 
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
 walls:
+  barrier: 1000
   pieces: [wall]         # one kind only: the mixed kinds are not mirror images
   corner: pillar
   torch_every: 4

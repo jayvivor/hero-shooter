@@ -399,6 +399,8 @@ pub struct MatchState {
     /// (team, seconds left): teams that can currently see enemies through walls.
     pub reveals: Vec<(u8, f64)>,
     pub spawn_index: Vec<usize>,
+    /// One per zone named `health`, in map order: seconds until that health pack is back (0: it is there).
+    pub packs: Vec<f64>,
     /// Capture the flag: the flag. It is match state, not a physics object.
     pub flag: Option<Flag>,
     /// King of the hill: who owns the hill, the meters, the time limits.
@@ -468,6 +470,8 @@ pub struct Hill {
     pub stage: HillStage,
     /// Extra respawn seconds, grows after the soft limit.
     pub penalty: f64,
+    /// Whether it can be claimed yet (see `unlock_time`).
+    pub open: bool,
 }
 
 impl MatchState {
@@ -536,6 +540,7 @@ impl World {
                 respawns: Vec::new(),
                 reveals: Vec::new(),
                 spawn_index: vec![0; teams],
+                packs: Vec::new(),
                 flag: None,
                 hill: None,
             },

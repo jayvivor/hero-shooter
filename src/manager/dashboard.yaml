@@ -39,11 +39,11 @@ panels:
     line: 0.5
     decimals: 2
 
-  - title: Hill reward per match
-    note: What the hill paid each player, on top of the win or loss.
+  - title: Extra reward per match
+    note: What kills, deaths and the hill paid each player, on top of the win or loss.
     table: players
     x: update
-    y: hill_reward_per_match
+    y: extra_reward_per_match
     split: label
     require: matches
     smooth: 5

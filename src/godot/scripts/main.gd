@@ -15,6 +15,7 @@ extends Node3D
 ## kernel yaw becomes a rotation of -yaw around the up axis.
 
 const ObjectiveView := preload("res://scripts/objective_view.gd")
+const AreasView := preload("res://scripts/areas_view.gd")
 const HeroView := preload("res://scripts/hero_view.gd")
 const MapView := preload("res://scripts/map_view.gd")
 const ThingsView := preload("res://scripts/things_view.gd")
@@ -62,6 +63,7 @@ var my_id := -1                        # the hero this view controls, or -1 when
 var map_view: MapView
 var things: ThingsView
 var objectives: Node3D                 # zones and the flag, when the game mode has them
+var areas: Node3D                      # health packs and safe areas, when the map has them
 var audio: GameAudio
 var hud: Hud
 var camera: Camera3D
@@ -425,6 +427,10 @@ func _on_hello(msg: Dictionary) -> void:
 		objectives.queue_free()
 	objectives = ObjectiveView.new()
 	add_child(objectives)
+	if areas != null:
+		areas.queue_free()
+	areas = AreasView.new()
+	add_child(areas)
 	if audio == null:
 		audio = GameAudio.new()
 		add_child(audio)
@@ -475,6 +481,7 @@ func _on_state(msg: Dictionary) -> void:
 	things.apply_state(msg["things"])
 	things.apply_swings(msg["heroes"])
 	objectives.apply(msg.get("objective"), hero_views)
+	areas.apply(msg.get("areas"))
 	if not got_first_state:
 		got_first_state = true
 		if my_id >= 0 and hero_states.has(my_id):

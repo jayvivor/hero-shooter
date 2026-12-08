@@ -1,0 +1,154 @@
+# Settings for learn.py: a ranked ladder of players that learn by deep learning,
+# playing Team Deathmatch on twenty maps. Beside a win or a loss, players are
+# paid a little for kills and charged a little for deaths (learning.deathmatch).
+#
+#   python training/learn.py training/learn_dm.yaml          run (or carry on a run)
+#   python training/learn.py training/learn_dm.yaml --plan   show how big this is, then stop
+#
+# Paths are relative to this file. The draft, ladder, match and senses groups
+# mean exactly what they mean in evolve.yaml: the same code reads them.
+
+run:
+  folder: ../../../data/training/learn/runs/dm          # networks, progress and results are kept here; running again carries on from it
+  # Team Deathmatch only, on twenty maps: the Undercroft (../builds/default.yaml)
+  # and the nineteen in ../builds/dm/, from 36 by 28 metres to 84 by 60. Every
+  # map gets an equal share of the matches. Players are never told which map.
+  builds:
+    - ../builds/default.yaml
+    - ../builds/dm/bastions.yaml
+    - ../builds/dm/catacomb.yaml
+    - ../builds/dm/causeway.yaml
+    - ../builds/dm/cloister.yaml
+    - ../builds/dm/colonnade.yaml
+    - ../builds/dm/colosseum.yaml
+    - ../builds/dm/crossing.yaml
+    - ../builds/dm/depot.yaml
+    - ../builds/dm/eight.yaml
+    - ../builds/dm/field.yaml
+    - ../builds/dm/gauntlet.yaml
+    - ../builds/dm/hourglass.yaml
+    - ../builds/dm/loop.yaml
+    - ../builds/dm/pit.yaml
+    - ../builds/dm/steps.yaml
+    - ../builds/dm/switchback.yaml
+    - ../builds/dm/trident.yaml
+    - ../builds/dm/warren.yaml
+    - ../builds/dm/yard.yaml
+  seed: 1
+  workers: 0                      # processes playing matches; 0 = one per CPU core, less one for the networks
+  updates: 100000                 # stop after this many rounds of play-then-learn; raise it and run again to go further
+  device: auto                    # auto (graphics card if PyTorch can see one), gpu, or cpu
+
+population:
+  # Every agent here is a separate player with its own network. As shipped:
+  # the twelve One Trick Ponies, one each. Turning on other profiles, or
+  # raising agents_per_variant, adds players; each one multiplies the cost.
+  agents_per_variant: 1
+  profiles:
+    one_trick: true               # one per hero; always stubborn
+    flex_role: false
+    main_and_backups: false
+    ultraflex: false
+  main_and_backups_sample: 24     # only used if main_and_backups is on
+  main_and_backups_fraction: 1.0
+
+draft:
+  team_size: 6
+  role_slots: null                # how many of each role a team wants; null = split evenly
+
+ladder:
+  matchmaking: random             # random, or rating (lobbies of similarly rated players)
+  rating_spread: 50
+  rating_start: 1000
+  rating_change: 10               # a win adds this and a loss takes it away, whoever the teammates were
+
+match:
+  decide_every: 6                 # ticks between a player's decisions; 6 = ten a second
+  max_seconds: null               # stop a match after this much play and give it to the side ahead; null = the ruleset's own limit
+
+senses:
+  view_degrees: 103               # width of what is "on screen"
+  view_degrees_vertical: 70
+  wall_rays: 7                    # distances to walls, spread across the view
+  # Each of those rays is cast once per height, in degrees: 0 is level, below 0 looks down.
+  # A ray looking down meets the floor, so a step, a ledge or a raised block shows as a change in it;
+  # one looking up tells a wall that can be seen over from one that cannot.
+  wall_pitches: [0, -15, -40, 30]
+  wall_distance: 30
+  thing_slots: 4                  # nearest deployables on screen; 0 = none
+  pack_slots: 2                   # nearest health packs on screen: where, and whether each is there to take; 0 = none
+  own_pools: 2                    # pools only the player's hero has, such as a barrier; 0 = not sensed
+  own_position: false             # where the player is on the map
+  kill_feed: true                 # how many on each side are alive
+  hit_direction: true             # which way damage just came from
+  hearing: true                   # rough direction of the nearest off-screen ability or shot
+  hearing_distance: 25
+  turn_speed: 6.0                 # fastest a player can turn, radians a second
+  # Looking up and down. point: the player chooses a height to look at, where
+  # 0 is level. nudge: it tilts its view up or down from where it is, as turning does.
+  look: point
+
+network:
+  # With these two numbers a network is under a million numbers. --plan prints the exact count.
+  width: 256                      # width of the layers that read the senses and the memory
+  memory: 320                     # numbers a player carries from one decision to the next
+  # How many kinds of deployable a player can tell apart. 0 = exactly as many
+  # as the heroes can make, each its own kind (plus one for anything else).
+  thing_kinds: 0
+
+play:
+  # Matches played side by side, shared out between the workers. Fixing it
+  # keeps each update the same size on any machine. null = matches_per_worker
+  # for each worker instead, so a machine with more cores plays more at once.
+  matches: null
+  matches_per_worker: 24
+  # Decisions every seat makes between two rounds of learning (256 = 25.6
+  # seconds of play). It is also how far back a network's memory is trained.
+  rollout: 256
+  overlap: true                   # learn from one stretch while the next is played; false = take turns
+  # The first match in every slot skips ahead, with nobody pressing anything,
+  # by a random share of its round up to this much, so the first matches do
+  # not all end together. Nothing from that stretch is learned from.
+  stagger: 0.25
+  # A player's turning and sidestepping are measured from its own resting
+  # amount, as a hand at rest on a mouse turns nothing: the amount it has
+  # averaged lately produces no turn and no step. This is how fast that
+  # resting amount follows its average, each update. 0 = leave it where it is.
+  rest_rate: 0.25
+
+learning:
+  rate: 0.00025                   # size of each adjustment
+  # How much a result counts for decisions made earlier: each decision back
+  # counts this much of the one after it. At 1 a win counts the same however
+  # long it took, and a loss however long it was put off.
+  discount: 1.0
+  # How far back along a match the result itself is credited before the
+  # player's own judgement of the match takes over: at 0.99, about ten
+  # seconds' worth of decisions.
+  trace: 0.99
+  clip: 0.2                       # the most a network's habits may shift in one update
+  passes: 2                       # times each stretch of play is learned from
+  batches: 4                      # pieces each pass is cut into
+  value_weight: 0.5               # how much weight learning to judge a match gets beside learning to play it
+  # A small pull toward keeping choices varied, so a player keeps trying
+  # things. It says nothing about which choices; 0 turns it off.
+  entropy: 0.005
+  max_gradient: 1.0               # a limit on any single adjustment
+  spread: 0.6                     # how widely move amounts vary at the start (it is learned after that)
+  win: 1.0                        # what a player is told when its match ends
+  loss: -1.0
+  draw: -0.1                      # level on kills when the time ran out: a little worse than nothing, so stalling a close match does not pay
+  scoreless_draw: -1.0            # a draw in which nobody scored at all: as bad as losing
+  # Team deathmatch only. All three are sizes: give them as positive numbers.
+  # All three at 0 leaves the win and the loss as the only reward.
+  deathmatch:
+    kill: 0.05                    # paid to the player who landed the last hit
+    death: 0.05                   # taken from a player each time it is defeated
+    teammate_death: 0.01          # taken from every other player of the team each time one of them is defeated
+
+checkins:
+  report_every: 1                 # updates between rows in progress.csv, players.csv and modes.csv
+  save_every: 10                  # updates between saves of the whole run (state.pt)
+  keep_every: 20                  # updates between kept copies of every network (the "frozen" folder); 0 = none
+  replay_every: 1                 # updates between saved replays (the "replays" folder); 0 = none
+  matches_table: true             # one line per match in matches.csv

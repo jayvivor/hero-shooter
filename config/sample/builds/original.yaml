@@ -1,0 +1,24 @@
+# A BUILD: the finished game someone has put together.
+# It names a ruleset, a map and the heroes on each team, and carries the
+# tweak layer that rebalances heroes without editing their files.
+
+schema: build/1
+name: Team Deathmatch (first twelve heroes)
+ruleset: standard          # packs/rulesets/standard
+map: arena                 # packs/maps/arena.yaml
+
+teams:
+  blue: [shooterman, the_glove, necrotica, lhopital, cold_shoulder, body_block]
+  red: [arso, mr_wright, garden_guardian, vell_crow, beefy_boi, bouncer]
+
+player: shooterman         # the hero you control; everyone else is a bot
+
+# TWEAKS: per-hero overrides, applied on top of the hero file.
+# Plain keys are merged in:
+#   shooterman:
+#     resources: {health: {max: 220}}
+#     abilities: {long_shot: {cooldown: 0.5}}
+# A key with dots is a path to one value (numbers index into lists):
+#   shooterman:
+#     abilities.long_shot.do.0.ray.on_hit.0.damage.amount: 50
+tweaks: {}

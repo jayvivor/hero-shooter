@@ -1,0 +1,52 @@
+# THE CROSSING: a deathmatch map, 52 by 52 metres.
+#
+# Two wide halls that cross. Fights collect in the middle, around the health pack.
+# Blue starts in the west, red in the east. Health packs: 1.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml, which also explains how grid maps work).
+
+schema: map/2
+id: dm_crossing
+name: The Crossing
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  ####.....####
+  ####..c..####
+  ####.....####
+  ####.-.-.####
+  ....b...P....
+  B...........R
+  B_..|.+.|.._R
+  B...........R
+  ....P...b....
+  ####.-.-.####
+  ####.....####
+  ####..c..####
+  ####.....####
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  "B": {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  "R": {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  "c": {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  "b": {place: [{piece: barrel_large, at: [-0.4, 0, 0.3]}, {piece: barrel_small, at: [1.0, 0, -0.6]}]}
+  "P": {place: [{piece: pillar_decorated}]}
+  "-": {place: [{piece: barrier_column}]}                 # low wall running east-west
+  "|": {place: [{piece: wall, yaw: 90}]}                  # full wall running north-south
+  "+": {floor: floor_wood, zone: {name: health, radius: 1.5}}      # a health pack
+
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
+walls:
+  barrier: 1000
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 914

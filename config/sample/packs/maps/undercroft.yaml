@@ -63,7 +63,11 @@ legend:
   "<": {place: [{piece: stairs_half, at: [2, 0, 0], yaw: -90}]}    # stairs up to the east (in the far half: to the west)
 
 # The walls the loader builds around the floor.
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
 walls:
+  barrier: 1000
   pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]   # picked at random per segment
   corner: pillar
   torch_every: 4           # a lit torch on about one wall segment in four

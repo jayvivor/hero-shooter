@@ -52,6 +52,31 @@ def _round(node):
     return node
 
 
+def _floor_at(world, x, z):
+    """How high the ground is at a spot: the top of the tallest low block it is
+    on (a raised platform), or 0. Walls and the unseen barrier are not ground."""
+    top = 0.0
+    for s in world.solids:
+        dx, dz = x - s.cx, z - s.cz
+        if (s.y0 <= 0.05 and s.y1 <= 6.0 and abs(dx * s.c + dz * s.s) <= s.hx and abs(dz * s.c - dx * s.s) <= s.hz):
+            top = max(top, s.y1)
+    return top
+
+
+def _areas(world):
+    """What a view needs to draw the map's health packs and safe areas this tick."""
+    waits = iter(world.state["match"].get("packs") or ())
+    out = []
+    for zone in world.pack.map.get("zones") or ():
+        if zone["name"] == "health":
+            out.append({"kind": "health", "at": _round(list(zone["at"])), "radius": zone["radius"],
+                        "floor": round(_floor_at(world, *zone["at"]), 3), "ready_in": round(next(waits, 0.0), 3)})
+        elif zone["name"] == "safe":
+            out.append({"kind": "safe", "at": _round(list(zone["at"])), "radius": zone["radius"],
+                        "floor": round(_floor_at(world, *zone["at"]), 3), "team": zone.get("team")})
+    return out
+
+
 class Viewer:
     """One connected view's eyes and ears: which hero it plays (or None when it
     only watches), and the sounds that hero should hear."""
@@ -276,6 +301,9 @@ class Session:
         objective = rs.objective(world)
         if objective is not None:
             shared["objective"] = _round(objective)
+        areas = _areas(world)
+        if areas:
+            shared["areas"] = areas
         if self.replay is not None:
             shared["replay"] = {"ended": world.tick >= self.replay.ticks, "drifted": self.drifted}
         if include_board:

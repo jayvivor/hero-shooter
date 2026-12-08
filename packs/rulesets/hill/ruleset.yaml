@@ -7,6 +7,10 @@
 # wins as soon as no enemy has touched the hill for `transfer_time` (the owner
 # does not have to be on it).
 #
+# With `unlock_time` set, the hill cannot be claimed for that many seconds at
+# the start of the round. Both teams have time to reach it, so being first
+# only wins it if nobody else has come. 0 leaves the hill open from the start.
+#
 # So that a fight cannot last for ever there are three time limits:
 #   soft_limit   after it, every defeat adds `overtime_penalty` seconds to
 #                everyone's respawn time
@@ -27,6 +31,7 @@ match:
   score_to_win: 100        # the meter, in percent (shown as the score)
   fill_time: 100.0         # seconds of owning the hill to fill the meter
   transfer_time: 1.0       # seconds alone on the hill to claim it, and to secure a full meter
+  unlock_time: 0           # seconds before the hill can be claimed at all (try 30); 0 = open from the start
   soft_limit: 240
   firm_limit: 360
   hard_limit: 480

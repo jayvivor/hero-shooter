@@ -162,7 +162,13 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
     let mut zones: Vec<(Value, Option<(f64, f64)>)> = Vec::new();       // a zone, and the square it was drawn on
     let mut placed = 0usize;
 
-    let mut place = |piece_name: &str, x: f64, y: f64, z: f64, yaw: f64, where_: &str, problems: &mut Vec<String>| {
+    let walls = get(data, "walls").unwrap_or(&null);
+    // `walls.barrier`: an unseen wall this many metres tall along every edge of the floor, so nothing
+    // leaps over the walls or stands on top of them. Left out or 0: the walls are as tall as they look.
+    let barrier = get_num(walls, "barrier").unwrap_or(0.0);
+
+    // `seal`: how wide a stretch of barrier to stand where this piece goes (0 for none)
+    let mut place = |piece_name: &str, x: f64, y: f64, z: f64, yaw: f64, seal: f64, where_: &str, problems: &mut Vec<String>| {
         let Some(piece) = get(pieces, piece_name) else {
             problems.push(format!("{file}: {where_}: the kit has no piece named {piece_name:?}"));
             return;
@@ -176,9 +182,11 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
                 solids.push(MapSolid { at: [x + dx, y + by, z + dz], size, yaw, name: piece_name.to_string() });
             }
         }
+        if seal > 0.0 && barrier > 0.0 {
+            solids.push(MapSolid { at: [x, 0.0, z], size: [seal, barrier, if seal > 1.5 { 1.0 } else { seal }], yaw, name: "barrier".to_string() });
+        }
     };
 
-    let walls = get(data, "walls").unwrap_or(&null);
     let seed = get(walls, "seed").map(scalar_text).unwrap_or_else(|| "1".into());
     let wall_names: Vec<String> = match get(walls, "pieces") {
         Some(Value::Sequence(s)) if !s.is_empty() => s.iter().map(scalar_text).collect(),
@@ -206,7 +214,7 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
             let floor = if has(spec, "floor") { get(spec, "floor") } else { None };
             let floor_name = if has(spec, "floor") { floor.filter(|f| truthy(Some(f))).map(scalar_text) } else { Some("floor".to_string()) };
             if let Some(f) = floor_name {
-                place(&f, cx, 0.0, cz, 0.0, &format!("legend {ch:?}"), &mut problems);
+                place(&f, cx, 0.0, cz, 0.0, 0.0, &format!("legend {ch:?}"), &mut problems);
             }
             let far_half = symmetric && (iz, ix) > (height - 1 - iz, width - 1 - ix);
             if let Some(Value::Sequence(items)) = get(spec, "place") {
@@ -219,7 +227,7 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
                         yaw += 180.0;
                     }
                     let piece = get(item, "piece").map(scalar_text).unwrap_or_default();
-                    place(&piece, cx + ax, ay, cz + az, yaw, &format!("legend {ch:?}"), &mut problems);
+                    place(&piece, cx + ax, ay, cz + az, yaw, 0.0, &format!("legend {ch:?}"), &mut problems);
                 }
             }
             if let Some(z) = get(spec, "zone").filter(|z| truthy(Some(z))) {
@@ -246,13 +254,13 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
                 let twin = std::cmp::min((ix, iz, k), (width - 1 - ix, height - 1 - iz, opposite[k]));
                 let mut rng = PyRandom::from_str(&format!("{seed}:({}, {}, {})", twin.0, twin.1, twin.2));
                 let pick = wall_names[rng.choice_index(wall_names.len())].clone();
-                place(&pick, wx, 0.0, wz, *yaw, "walls.pieces", &mut problems);
+                place(&pick, wx, 0.0, wz, *yaw, cell, "walls.pieces", &mut problems);
                 let banner = spawn_team.as_deref().and_then(|t| get(banners, t)).map(scalar_text);
                 if let Some(b) = banner {
-                    place(&b, wx, 0.0, wz, *yaw, "walls.banners", &mut problems);
+                    place(&b, wx, 0.0, wz, *yaw, 0.0, "walls.banners", &mut problems);
                 } else if torch_every != 0 && rng.random() < 1.0 / torch_every as f64 && has(pieces, "torch") {
                     let (fx, fz) = turn(*yaw, 0.0, 0.5);
-                    place("torch", wx + fx, torch_height, wz + fz, *yaw, "torch", &mut problems);
+                    place("torch", wx + fx, torch_height, wz + fz, *yaw, 0.0, "torch", &mut problems);
                 }
             }
         }
@@ -270,6 +278,7 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
                         0.0,
                         (height as f64 / 2.0 - vz as f64) * cell,
                         0.0,
+                        1.5,
                         "walls.corner",
                         &mut problems,
                     );
@@ -294,6 +303,13 @@ fn grid_map(path: &Path, data: &Value) -> Result<MapDef, PackError> {
             }
             parse_zones(path, &zones)?
         },
+        squares: Some(Squares {
+            cell,
+            width,
+            height,
+            floor: (0..height as i64).map(|iz| (0..width as i64).map(|ix| is_floor(ix, iz)).collect()).collect(),
+        }),
+        outside_defeats: get_str(data, "outside") == Some("defeat"),
     })
 }
 
@@ -438,6 +454,8 @@ pub fn load_map(path: &Path) -> Result<MapDef, PackError> {
             };
             parse_zones(path, &listed)?
         },
+        squares: None,
+        outside_defeats: get_str(&data, "outside") == Some("defeat"),
     })
 }
 

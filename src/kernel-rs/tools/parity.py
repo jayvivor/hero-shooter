@@ -61,6 +61,8 @@ def trace_tick(world):
         meters = ",".join(f"{t}={bits(v)}" for t, v in sorted(hill["meter"].items()))
         yield (f"O hill owner={hill['owner'] or '-'} claimer={hill['claimer'] or '-'} claim={bits(hill['claim'])} "
                f"meter={meters} secure={bits(hill['secure'])} stage={hill['stage']} penalty={bits(hill['penalty'])}")
+    if m.get("packs"):                  # health packs
+        yield "O packs " + ",".join(bits(t) for t in m["packs"])
     for e in world.entities.values():
         if e.kind == "hero":
             st = e.state

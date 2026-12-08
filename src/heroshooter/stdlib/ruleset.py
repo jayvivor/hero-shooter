@@ -35,6 +35,8 @@ class Ruleset:
             "respawns": {},
             "reveals": {},
             "spawn_index": {t: 0 for t in teams},
+            # one per zone named "health", in map order: seconds until that health pack is back (0: it is there)
+            "packs": [0.0 for z in world.pack.map.get("zones") or () if z["name"] == "health"],
         }
 
     def init_hero(self, world, hero, hdef):
@@ -256,8 +258,64 @@ class Ruleset:
         self.tick_resources(world, dt)
         self.tick_statuses(world, dt)
         self.tick_respawns(world, dt)
+        self.tick_outside(world)
+        self.tick_zones(world, dt)
         self.tick_mode(world, dt)
         self.check_round_end(world)
+
+    def tick_outside(self, world):
+        """A map with `outside: defeat` defeats any hero that has left it. It
+        counts as the hero's own doing, so in a deathmatch the other side scores."""
+        map_data = world.pack.map
+        if map_data.get("outside") != "defeat":
+            return
+        from heroshooter.packs import inside_map
+        for hero in list(world.heroes()):
+            if hero.state.get("alive", True) and not inside_map(map_data, hero.pos[0], hero.pos[2]):
+                self.declare_defeat(world, hero, hero.id, None)
+                if world.state["match"]["phase"] != "playing":
+                    return
+
+    def tick_zones(self, world, dt):
+        """Two kinds of area any map can have, in any game mode.
+
+        A zone named `safe` makes the heroes standing in it immune to damage
+        (only its own team's, if the zone names a team), and for `safe_linger`
+        seconds after they step out.
+
+        A zone named `health` is a health pack: the first hurt hero to touch it
+        gets `health_pack_amount` health, and it is gone for `health_pack_time`
+        seconds. A hero at full health leaves it where it is."""
+        m = world.state["match"]
+        linger = float(self.match_cfg.get("safe_linger", 0.5))
+        amount = float(self.match_cfg.get("health_pack_amount", 75.0))
+        wait = float(self.match_cfg.get("health_pack_time", 20.0))
+        k = 0
+        for zone in world.pack.map.get("zones") or ():
+            x, z = zone["at"]
+            if zone["name"] == "safe":
+                for hero in world.heroes():
+                    if (hero.state.get("alive", True) and zone.get("team") in (None, hero.team)
+                            and math.hypot(hero.pos[0] - x, hero.pos[2] - z) <= zone["radius"]):
+                        cur = hero.state["statuses"].get("invulnerable")
+                        if cur:
+                            cur["time"] = max(cur["time"], linger)
+                        else:
+                            hero.state["statuses"]["invulnerable"] = {
+                                "time": linger, "strength": 1.0, "tick": 0.0, "source": hero.id, "ability": None}
+            elif zone["name"] == "health":
+                if m["packs"][k] > 0:
+                    m["packs"][k] = max(0.0, m["packs"][k] - dt)
+                else:
+                    for hero in world.heroes():
+                        pool = self.pool(hero, "health")
+                        if (hero.state.get("alive", True) and pool is not None and pool["value"] < pool["max"]
+                                and math.hypot(hero.pos[0] - x, hero.pos[2] - z) <= zone["radius"]):
+                            submit(world, Effect(type="resource", source=hero.id, instigator=hero.id, target=hero.id,
+                                                 ability=None, tags=set(), data={"resource": "health", "delta": amount}))
+                            m["packs"][k] = wait
+                            break
+                k += 1
 
     def tick_mode(self, world, dt):
         """Once a tick while a round is being played: the game mode's own rules

@@ -308,6 +308,7 @@ def make_track(path, every=6):
                        round(health.get("value", 0.0) / health["max"], 2) if health.get("max") else 0]
         things = [[t.name, round(t.pos[0], 1), round(t.pos[2], 1), teams.index(t.team) if t.team in teams else -1] for t in world.things()]
         frames.append({"t": round(match.get("time", world.tick / 60.0), 1), "h": people, "o": things,
+                       "p": [math.ceil(wait) for wait in match.get("packs") or ()],
                        "s": [match["scores"].get(team, 0) for team in teams],
                        "hill": [teams.index(hill["owner"]) if hill.get("owner") in teams else -1,
                                 teams.index(hill["claimer"]) if hill.get("claimer") in teams else -1,
@@ -328,6 +329,8 @@ def make_track(path, every=6):
         "seats": [{"seat": seat, "team": teams.index(heroes[seat].team) if heroes[seat].team in teams else 0,
                    "hero": heroes[seat].def_key} for seat in seats],
         "solids": solids, "hill": zone_of(pack, "hill"), "frames": frames,
+        # health packs, in the order of each frame's `p` (seconds until that pack is back; 0: it is there)
+        "packs": [[float(z["at"][0]), float(z["at"][1]), float(z["radius"])] for z in pack.map.get("zones") or () if z["name"] == "health"],
     }
 
 

@@ -1,7 +1,7 @@
 // The Replays page: a saved match drawn from above. The manager plays the match
 // again and sends where everything was, ten times a second (/api/replay/...).
 //
-// A frame is {t, h: [x, z, yaw, alive, health] for every seat in turn, o: deployables, s: scores, hill}.
+// A frame is {t, h: [x, z, yaw, alive, health] for every seat in turn, o: deployables, p: health packs, s: scores, hill}.
 
 const runPick = document.getElementById("run");
 const replayPick = document.getElementById("replay");
@@ -93,6 +93,33 @@ function draw() {
     pen.fillRect(-hx * view.scale, -hz * view.scale, 2 * hx * view.scale, 2 * hz * view.scale);
     pen.restore();
   }
+
+  // health packs, over the floor and any block they sit on: a green cross, or the seconds until it is back
+  (track.packs || []).forEach(([px, pz, radius], k) => {
+    const wait = now.p ? now.p[k] : 0;
+    const x = view.x(px), z = view.z(pz), arm = Math.max(4, radius * view.scale * 0.55);
+    pen.globalAlpha = wait > 0 ? 0.35 : 1;
+    pen.strokeStyle = colour("--good");
+    pen.lineWidth = 1.5;
+    pen.beginPath();
+    pen.arc(x, z, radius * view.scale, 0, 2 * Math.PI);
+    pen.stroke();
+    if (wait > 0) {
+      pen.fillStyle = colour("--good");
+      pen.font = "11px system-ui, sans-serif";
+      pen.textAlign = "center";
+      pen.textBaseline = "middle";
+      pen.fillText(String(wait), x, z);
+    } else {
+      pen.lineWidth = Math.max(2.5, arm * 0.45);
+      pen.beginPath();
+      pen.moveTo(x - arm, z); pen.lineTo(x + arm, z);
+      pen.moveTo(x, z - arm); pen.lineTo(x, z + arm);
+      pen.stroke();
+    }
+    pen.globalAlpha = 1;
+    pen.textBaseline = "alphabetic";
+  });
 
   // deployables: small squares in their team's colour
   for (const [, x, z, team] of now.o) {

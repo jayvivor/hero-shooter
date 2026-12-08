@@ -54,6 +54,10 @@ pub fn trace_tick(world: &World, out: &mut impl Write) -> std::io::Result<()> {
             bits(hill.penalty)
         )?;
     }
+    if !world.m.packs.is_empty() {
+        let packs: Vec<String> = world.m.packs.iter().map(|t| bits(*t)).collect();
+        writeln!(out, "O packs {}", packs.join(","))?;
+    }
     for e in world.entities.values() {
         match e.kind {
             Kind::Hero => {

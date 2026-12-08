@@ -50,8 +50,10 @@ senses:
   view_degrees: 103               # width of what is "on screen"
   view_degrees_vertical: 70
   wall_rays: 7                    # distances to walls, spread across the view
+  wall_pitches: [0, -15, -40, 30] # each ray is cast at these heights, in degrees (0 = level, below 0 = down)
   wall_distance: 30
   thing_slots: 4                  # nearest deployables on screen; 0 = none
+  pack_slots: 2                   # nearest health packs on screen; 0 = none
   own_pools: 2                    # pools only the player's hero has, such as a barrier; 0 = not sensed
   own_position: false             # where the player is on the map
   kill_feed: true                 # how many on each side are alive
@@ -113,6 +115,9 @@ learning:
   win: 1.0                        # what a player is told when its match ends
   loss: -1.0
   draw: 0.0
+  # scoreless_draw: -1.0          # a draw in which nobody scored at all; left out, it counts as any draw
+  # Team deathmatch only (see learn_dm.yaml). All at 0 pays nothing.
+  deathmatch: {kill: 0.0, death: 0.0, teammate_death: 0.0}
   # King of the hill only, and only for what changes how the hill stands.
   # All four at 0 leaves the win and the loss as the only reward.
   hill:

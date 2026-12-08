@@ -40,7 +40,10 @@ FROM python:3.12-slim
 # On Linux, the standard PyTorch package carries its own NVIDIA libraries; the
 # machine only has to supply the driver. To pin a version: --build-arg TORCH=torch==2.9.0
 ARG TORCH=torch
-RUN pip install --no-cache-dir ${TORCH} "numpy>=1.24" "pyyaml>=6" "pydantic>=2" awscli boto3
+# PyTorch is several gigabytes: it gets a layer of its own, so changing the small packages below
+# does not send it to the registry again.
+RUN pip install --no-cache-dir ${TORCH}
+RUN pip install --no-cache-dir "numpy>=1.24" "pyyaml>=6" "pydantic>=2" awscli boto3
 # an SSH server (for RunPod, to watch a run and copy it off), rsync, and git to fetch code a run asks for
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-server rsync git \

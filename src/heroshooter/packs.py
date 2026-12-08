@@ -202,6 +202,15 @@ def _grid_map(path, data):
                            "color": piece.get("color") or ((112, 114, 124) if size[1] >= 3.0 else (150, 130, 100))})
 
     wall_cfg = data.get("walls") or {}
+    # `walls.barrier`: an unseen wall this many metres tall along every edge of the floor, so nothing
+    # leaps over the walls or stands on top of them. Left out or 0: the walls are as tall as they look.
+    barrier = float(wall_cfg.get("barrier") or 0.0)
+
+    def seal(x, z, yaw, wide):
+        if barrier > 0.0:
+            solids.append({"at": (x, 0.0, z), "size": (wide, barrier, 1.0 if wide > 1.5 else wide), "yaw": float(yaw),
+                           "name": "barrier", "color": None, "unseen": True})
+
     seed = wall_cfg.get("seed", 1)
     wall_names = wall_cfg.get("pieces") or ["wall"]
     torch_every = int(wall_cfg.get("torch_every", 0))
@@ -241,6 +250,7 @@ def _grid_map(path, data):
                 twin = min((ix, iz, k), (width - 1 - ix, height - 1 - iz, opposite[k]))
                 rng = random.Random(f"{seed}:{twin}")
                 place(rng.choice(wall_names), wx, 0.0, wz, yaw, "walls.pieces")
+                seal(wx, wz, yaw, cell)
                 team = (spawn or {}).get("team")
                 if team in banners:
                     place(banners[team], wx, 0.0, wz, yaw, "walls.banners")
@@ -256,6 +266,7 @@ def _grid_map(path, data):
                 diagonal = n == 2 and around[0] == around[3]
                 if n in (1, 3) or diagonal:
                     place(corner, (vx - width / 2.0) * cell, 0.0, (height / 2.0 - vz) * cell, 0.0, "walls.corner")
+                    seal((vx - width / 2.0) * cell, (height / 2.0 - vz) * cell, 0.0, 1.5)
     rock_height = float(wall_cfg.get("height", 4.0))
     for iz in range(-1, height + 1):                  # solid rock behind the walls, so nobody sees into a hollow
         for ix in range(-1, width + 1):
@@ -273,7 +284,31 @@ def _grid_map(path, data):
     data["zones"] = _zones(path, zones + list(data.get("zones") or []))
     data["bounds"] = {"min": (-width * cell / 2.0, -height * cell / 2.0), "max": (width * cell / 2.0, height * cell / 2.0)}
     data["floor"] = False                # the scenery brings its own floor
+    # which squares have floor, for telling whether a hero has left the map (see inside_map)
+    data["squares"] = {"cell": cell, "width": width, "height": height,
+                       "floor": [[is_floor(ix, iz) for ix in range(width)] for iz in range(height)]}
     return data
+
+
+OUTSIDE_MARGIN = 1.5      # metres past the last square of floor (or the bounds) before a hero counts as outside
+
+
+def inside_map(map_data, x, z):
+    """Whether a spot on the ground is in the map: on a square of floor, or
+    within a step of one (walls stand on the edges of squares). A map made of
+    boxes has no squares, so its bounds are used. Height does not matter."""
+    squares = map_data.get("squares")
+    if squares is None:
+        (x0, z0), (x1, z1) = map_data["bounds"]["min"], map_data["bounds"]["max"]
+        return x0 - OUTSIDE_MARGIN <= x <= x1 + OUTSIDE_MARGIN and z0 - OUTSIDE_MARGIN <= z <= z1 + OUTSIDE_MARGIN
+    cell, width, height, floor = squares["cell"], squares["width"], squares["height"], squares["floor"]
+    for dx in (0.0, -OUTSIDE_MARGIN, OUTSIDE_MARGIN):
+        for dz in (0.0, -OUTSIDE_MARGIN, OUTSIDE_MARGIN):
+            ix = math.floor((x + dx) / cell + width / 2.0)
+            iz = math.floor(height / 2.0 - (z + dz) / cell)
+            if 0 <= ix < width and 0 <= iz < height and floor[iz][ix]:
+                return True
+    return False
 
 
 def _zones(path, zones):

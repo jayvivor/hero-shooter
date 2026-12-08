@@ -138,6 +138,9 @@ impl Pack {
         d.set_item("score_to_win", r.score_to_win)?;
         d.set_item("round_time", r.round_time)?;
         d.set_item("respawn_time", r.respawn_time)?;
+        d.set_item("safe_linger", r.safe_linger)?;
+        d.set_item("health_pack_amount", r.health_pack_amount)?;
+        d.set_item("health_pack_time", r.health_pack_time)?;
         match r.scoring {
             heroshooter::defs::Scoring::Capture => {
                 d.set_item("capture_time", r.capture_time)?;
@@ -149,6 +152,7 @@ impl Pack {
                 d.set_item("fill_time", r.fill_time)?;
                 d.set_item("transfer_time", r.transfer_time)?;
                 d.set_item("soft_limit", r.soft_limit)?;
+                d.set_item("unlock_time", r.unlock_time)?;
                 d.set_item("firm_limit", r.firm_limit)?;
                 d.set_item("hard_limit", r.hard_limit)?;
                 d.set_item("overtime_penalty", r.overtime_penalty)?;
@@ -618,6 +622,13 @@ impl Match {
         self.team_name(self.world.m.winner)
     }
 
+    /// One number per zone named "health" (in the order of `Pack.zones`):
+    /// seconds until that health pack is back, 0 while it is there.
+    #[getter]
+    fn packs(&self) -> Vec<f64> {
+        self.world.m.packs.clone()
+    }
+
     /// Team name -> score.
     #[getter]
     fn scores<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -894,6 +905,8 @@ impl Match {
             h.set_item("secure", hill.secure)?;
             h.set_item("stage", hill.stage.text())?;
             h.set_item("penalty", hill.penalty)?;
+            let opens_in = if hill.open { 0.0 } else { (self.pack.rules.unlock_time - self.world.m.time).max(0.0) };
+            h.set_item("opens_in", opens_in)?;
             d.set_item("hill", h)?;
         }
         Ok(d)

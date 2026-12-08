@@ -48,7 +48,11 @@ legend:
   G: {floor: floor_wood, zone: {name: goal, team: blue, radius: 5}}    # blue scores here
   g: {floor: floor_wood, zone: {name: goal, team: red, radius: 5}}     # red scores here
 
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
 walls:
+  barrier: 1000
   pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
   corner: pillar
   torch_every: 4

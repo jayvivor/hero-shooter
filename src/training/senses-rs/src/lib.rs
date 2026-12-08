@@ -201,11 +201,15 @@ impl View {
 
     /// `Match.lidar` for every seat, keeping only some directions: the
     /// `rays` directions spread around each hero from its yaw, of which only
-    /// those numbered in `columns` are cast. One row per seat, one column per
-    /// entry of `columns`: the distance to the first wall, or max_distance.
-    #[pyo3(signature = (pos, yaw, rays, columns, max_distance=30.0))]
-    fn lidar<'py>(&self, py: Python<'py>, pos: Vec<(f64, f64, f64)>, yaw: Vec<f64>, rays: usize, columns: Vec<usize>, max_distance: f64)
-                  -> PyResult<Bound<'py, PyAny>> {
+    /// those numbered in `columns` are cast. Each direction is cast once per
+    /// entry of `pitches` (radians; 0 is level, below zero looks down, so a
+    /// ray meets the floor, a step or the top of a block). One row per seat;
+    /// the columns run pitch by pitch, each holding one entry per `columns`:
+    /// the distance to the first wall or floor, or max_distance.
+    #[pyo3(signature = (pos, yaw, rays, columns, max_distance=30.0, pitches=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn lidar<'py>(&self, py: Python<'py>, pos: Vec<(f64, f64, f64)>, yaw: Vec<f64>, rays: usize, columns: Vec<usize>, max_distance: f64,
+                  pitches: Option<Vec<f64>>) -> PyResult<Bound<'py, PyAny>> {
         self.check(&pos)?;
         if yaw.len() != pos.len() {
             return Err(value_error("pos and yaw must have the same length"));
@@ -213,15 +217,19 @@ impl View {
         if rays == 0 || columns.iter().any(|&k| k >= rays) {
             return Err(value_error("every column must be below rays"));
         }
-        let mut out = Vec::with_capacity(pos.len() * columns.len());
+        let pitches = pitches.unwrap_or_else(|| vec![0.0]);
+        let width = pitches.len() * columns.len();
+        let mut out = Vec::with_capacity(pos.len() * width);
         for (k, (p, y)) in pos.iter().zip(&yaw).enumerate() {
             let eye = [p.0, p.1 + self.hero(k)?.eye_height, p.2];
-            for &c in &columns {
-                let d = vecm::forward(y + 2.0 * std::f64::consts::PI * c as f64 / rays as f64, 0.0);
-                out.push(self.world.raycast_solids(eye, d, max_distance).map(|(t, _)| t).unwrap_or(max_distance));
+            for &pitch in &pitches {
+                for &c in &columns {
+                    let d = vecm::forward(y + 2.0 * std::f64::consts::PI * c as f64 / rays as f64, pitch);
+                    out.push(self.world.raycast_solids(eye, d, max_distance).map(|(t, _)| t).unwrap_or(max_distance));
+                }
             }
         }
-        numpy(py, &f64_bytes(&out), "float64", (pos.len(), columns.len()))
+        numpy(py, &f64_bytes(&out), "float64", (pos.len(), width))
     }
 }
 

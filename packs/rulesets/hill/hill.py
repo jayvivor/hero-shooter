@@ -17,6 +17,7 @@ class HillRuleset(Ruleset):
             "secure": 0.0,                          # how long a full meter has gone untouched by the enemy
             "stage": "normal",                      # normal | soft | firm
             "penalty": 0.0,                         # extra respawn seconds, grows after the soft limit
+            "open": float(self.match_cfg.get("unlock_time", 0.0)) <= 0.0,   # whether it can be claimed yet
         }
 
     # ---------------------------------------------------------------- rules
@@ -27,8 +28,13 @@ class HillRuleset(Ruleset):
         transfer = float(cfg.get("transfer_time", 1.0))
         on_hill = set(self.teams_in(world, self.zone(world, "hill")))
 
+        # the hill cannot be claimed until `unlock_time` into the round, so getting there first is not enough
+        if not hill["open"] and m["time"] >= float(cfg.get("unlock_time", 0.0)):
+            hill["open"] = True
+            self.announce(world, "The hill is open", sound="ult_ready", big=True)
+
         # claiming: one team on the hill, alone, that does not already own it
-        alone = next(iter(on_hill)) if len(on_hill) == 1 else None
+        alone = next(iter(on_hill)) if len(on_hill) == 1 and hill["open"] else None
         if alone is not None and alone != hill["owner"]:
             if hill["claimer"] != alone:
                 hill["claimer"], hill["claim"] = alone, 0.0
@@ -90,7 +96,9 @@ class HillRuleset(Ruleset):
                            "fill": hill["claim"] / transfer, "fill_team": hill["claimer"]}],
                 "hill": {"owner": hill["owner"], "meter": hill["meter"], "claimer": hill["claimer"],
                          "secure": hill["secure"] / transfer, "stage": hill["stage"],
-                         "penalty": hill["penalty"]}}
+                         "penalty": hill["penalty"],
+                         "opens_in": max(0.0, float(cfg.get("unlock_time", 0.0)) - world.state["match"]["time"])
+                                     if not hill["open"] else 0.0}}
 
     # ------------------------------------------------------------- for bots
     def bot_goal(self, world, hero):

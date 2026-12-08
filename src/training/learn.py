@@ -126,6 +126,12 @@ class HillRewards(Strict):
     contested: float = Field(0.0, ge=0)
 
 
+class DeathmatchRewards(Strict):
+    kill: float = Field(0.0, ge=0)
+    death: float = Field(0.0, ge=0)
+    teammate_death: float = Field(0.0, ge=0)
+
+
 class LearningSettings(Strict):
     rate: float = Field(0.00025, gt=0)
     discount: float = Field(1.0, gt=0, le=1)
@@ -140,6 +146,8 @@ class LearningSettings(Strict):
     win: float = 1.0
     loss: float = -1.0
     draw: float = 0.0
+    scoreless_draw: float | None = None      # a draw in which neither side scored; None = the same as any draw
+    deathmatch: DeathmatchRewards = Field(default_factory=DeathmatchRewards)
     hill: HillRewards = Field(default_factory=HillRewards)
 
 
@@ -414,7 +422,7 @@ def hill_rewards(game, state):
     was = state.get("hill_was")
     if was is None:
         was = state["hill_was"] = {"owner": -1, "meters": [0.0, 0.0], "claimed": [[], []], "on": np.zeros(n, dtype=bool)}
-        state["hill_pay"] = np.zeros(n)
+        state["extra_pay"] = np.zeros(n)
     if owner >= 0 and owner != was["owner"]:            # the hill has just been taken: by whom?
         takers = np.flatnonzero(on & (side == owner))
         if takers.size == 0:                            # they stepped off (or fell) in the same moment
@@ -436,7 +444,43 @@ def hill_rewards(game, state):
             if meters[owner] >= 100.0:
                 out[enemies] += pay.blocking * seconds / enemies.sum()
     was.update(owner=owner, meters=meters, on=on)
-    state["hill_pay"] += out
+    state["extra_pay"] += out
+    return out
+
+
+def deathmatch_rewards(game, state):
+    """What each seat is paid for the decision just played, in team deathmatch
+    (learning.deathmatch). All three sizes are given as positive numbers.
+
+      kill             paid to the player who landed the last hit on an enemy.
+      death            taken from a player each time it is defeated, however
+                       that happened (leaving the map counts).
+      teammate_death   taken from every other player of the team each time
+                       one of them is defeated.
+    """
+    pay, n = game["cfg"].learning.deathmatch, len(state["agents"])
+    out = np.zeros(n)
+    if not state["mode"].get("deathmatch") or not (pay.kill or pay.death or pay.teammate_death):
+        return out
+    kills, deaths = np.zeros(n), np.zeros(n)
+    for row in state["match"].stats():
+        if row["number"] is not None:
+            kills[row["number"]], deaths[row["number"]] = row["elims"], row["deaths"]
+    was = state.get("deathmatch_was")
+    if was is None:
+        was = state["deathmatch_was"] = {"kills": np.zeros(n), "deaths": np.zeros(n)}
+        if "extra_pay" not in state:
+            state["extra_pay"] = np.zeros(n)
+    new_kills, new_deaths = kills - was["kills"], deaths - was["deaths"]
+    out += pay.kill * new_kills - pay.death * new_deaths
+    team_size = game["team_size"]
+    for side in range(2):
+        seats = slice(side * team_size, (side + 1) * team_size)
+        lost = new_deaths[seats].sum()
+        if lost:
+            out[seats] -= pay.teammate_death * (lost - new_deaths[seats])      # every death on the team but its own
+    was["kills"], was["deaths"] = kills, deaths
+    state["extra_pay"] += out
     return out
 
 
@@ -458,7 +502,7 @@ def finish_match(game, state):
         a, b = scores[spec["teams"][0]], scores[spec["teams"][1]]
         winner = 0 if a > b else 1 if b > a else -1
     totals = [(0, 0, 0.0, 0.0, 0.0)] * len(state["agents"])
-    paid = state.get("hill_pay")
+    paid = state.get("extra_pay")
     for row in match.stats():
         if row["number"] is not None:
             totals[row["number"]] = (int(row["elims"]), int(row["deaths"]), float(row["damage"]), float(row["healing"]),
@@ -502,6 +546,7 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
     game["rest"] = area["rest"]                         # the main process keeps these up to date
     team_size = game["team_size"]
     reward_for = {"win": float(cfg.learning.win), "loss": float(cfg.learning.loss), "draw": float(cfg.learning.draw)}
+    reward_for["scoreless"] = reward_for["draw"] if cfg.learning.scoreless_draw is None else float(cfg.learning.scoreless_draw)
     states = [None] * count
     try:
         while True:
@@ -520,12 +565,12 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
                 for k in range(count):
                     env = first + k
                     apply_actions(game, states[k], area["actions"][env])
-                    area["rewards"][env] = hill_rewards(game, states[k])
+                    area["rewards"][env] = hill_rewards(game, states[k]) + deathmatch_rewards(game, states[k])
                     if match_ended(game, states[k]):
                         result = finish_match(game, states[k])
                         winner = result[3]
                         for side in range(2):
-                            outcome = "draw" if winner < 0 else "win" if winner == side else "loss"
+                            outcome = "win" if winner == side else "loss" if winner >= 0 else "draw" if any(result[6]) else "scoreless"
                             area["rewards"][env, side * team_size:(side + 1) * team_size] += reward_for[outcome]
                         area["done"][env] = 1
                         ended.append(k)
@@ -659,6 +704,7 @@ def fresh_totals(agent_count, mode_count):
     """Empty running totals, for the stretch between two reports."""
     return {
         "matches": 0, "drawn": 0, "cut": 0, "seconds": 0.0, "decisions": 0, "started": time.time(),
+        "playing": 0.0, "in_matches": 0.0, "learning": 0.0, "waiting": 0.0,      # seconds of this process's own time
         "mode_matches": np.zeros(mode_count, dtype=np.int64), "mode_drawn": np.zeros(mode_count, dtype=np.int64),
         "mode_cut": np.zeros(mode_count, dtype=np.int64),
         "mode_seconds": np.zeros(mode_count),
@@ -989,22 +1035,34 @@ def learn_group(device, numbers, stream, players, optimisers, cfg, data):
 
 def start_learning(executor, groups, streams, players, optimisers, cfg, data):
     """Set every card learning from one stretch of play. Returns the jobs, one per card."""
-    return [executor.submit(learn_group, device, numbers, stream, players, optimisers, cfg, data)
+    return [executor.submit(timed, learn_group, device, numbers, stream, players, optimisers, cfg, data)
             for (device, numbers), stream in zip(groups, streams)]
+
+
+def timed(work, *args):
+    """Do the work; return what it returned and how many seconds it took."""
+    began = time.time()
+    out = work(*args)
+    return out, time.time() - began
 
 
 def wrap_up(job, book, players, stacks, groups):
     """Wait for a round of learning to end, count it, and give the networks
     that play the weights just learned."""
     since = book["since"]
+    began, slowest = time.time(), 0.0
     for future in job:
-        for number, learned in future.result().items():
+        results, took = future.result()
+        slowest = max(slowest, took)
+        for number, learned in results.items():
             if learned is None:
                 continue
             since["learned"][number] += 1
             since["skipped"][number] += int(learned["skipped"])
             for name in ("policy_loss", "value_loss", "entropy", "value_fit"):
                 since[name][number] += learned[name]
+    since["waiting"] += time.time() - began
+    since["learning"] += slowest
     stacks[:] = [stack_players(players, numbers) for device, numbers in groups]
     book["update"] += 1
 
@@ -1064,9 +1122,13 @@ def write_reports(folder, book, players, decisions, hours):
     average = since["seconds"] / max(1, matches)
     append_rows(folder / "progress.csv",
                 ["update", "hours", "matches_so_far", "decisions_so_far", "matches", "draw_share", "average_seconds",
-                 "decisions_per_second", "matches_per_day", "cut_short"],
+                 "decisions_per_second", "matches_per_day", "cut_short",
+                 # where the time went: playing (of which, waiting on the matches and senses; the rest is the
+                 # networks choosing), learning (the slowest card each round), and play held up waiting for learning
+                 "seconds_playing", "seconds_playing_in_matches", "seconds_learning", "seconds_waiting_for_learning"],
                 [[update, round(hours, 3), book["matches"], decisions, matches, round(drawn, 4), round(average, 1),
-                  int(per_second), int(matches / took * 86400), since["cut"]]])
+                  int(per_second), int(matches / took * 86400), since["cut"],
+                  round(since["playing"], 2), round(since["in_matches"], 2), round(since["learning"], 2), round(since["waiting"], 2)]])
     append_rows(folder / "modes.csv", ["update", "game_mode", "matches", "draw_share", "average_seconds", "cut_short"],
                 [[update, mode["name"], int(since["mode_matches"][i]),
                   round(float(since["mode_drawn"][i]) / max(1, int(since["mode_matches"][i])), 4),
@@ -1088,7 +1150,7 @@ def write_reports(folder, book, players, decisions, hours):
                 ["update", "player", "label", "rating", "matches", "wins", "losses", "draws", "win_share", "damage_per_match",
                  "healing_per_match", "elims_per_match", "deaths_per_match", "policy_loss", "value_loss", "entropy",
                  "value_fit", "move_spread", "updates_without_a_result", "sidestep_rest", "turn_rest",
-                 "hill_reward_per_match"], rows)
+                 "extra_reward_per_match"], rows)
     best, worst = int(np.argmax(book["rating"])), int(np.argmin(book["rating"]))
     print(f"update {update}: {hours:.2f} hours, {book['matches']} matches so far; since the last report {matches} matches, "
           f"{drawn:.0%} drawn, average {average:.0f}s of play, {per_second:,.0f} decisions a second "
@@ -1262,6 +1324,7 @@ def main():
             buf = buffers[side]
             memory_at_start = memory.clone()
             # ---- play: every seat makes `rollout` decisions
+            play_began, in_matches = time.time(), 0.0
             with torch.no_grad():
                 for t in range(rollout):
                     buf["senses"][t].copy_(torch.from_numpy(area["senses"]).reshape(seats, senses))
@@ -1275,9 +1338,11 @@ def main():
                     area["actions"][...] = buf["actions"][t].numpy().reshape(matches_at_once, lobby, actions)
                     if rest_rate > 0:
                         note_rest(resting, area["actions"], area["owner"], buf["active"][t].numpy(), area["rest"])
+                    step_began = time.time()
                     for conn in conns:
                         conn.send(("step", None))
                     serve(conns, book)
+                    in_matches += time.time() - step_began
                     buf["reward"][t].copy_(torch.from_numpy(area["rewards"]).reshape(seats))
                     fresh = torch.from_numpy(area["done"].astype(np.float32)).repeat_interleave(lobby)
                     buf["done"][t].copy_(fresh)
@@ -1302,6 +1367,8 @@ def main():
                     "owner": buf["owner"], "reset": buf["reset"], "done": buf["done"], "active": buf["active"],
                     "memory": memory_at_start, "gain": gain,
                     "target": gain + buf["value"]}
+            book["since"]["playing"] += time.time() - play_began
+            book["since"]["in_matches"] += in_matches
             book["since"]["decisions"] += rollout * seats
             book["decisions"] += rollout * seats
 

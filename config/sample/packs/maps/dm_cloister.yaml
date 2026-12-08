@@ -1,0 +1,47 @@
+# THE CLOISTER: a deathmatch map, 60 by 44 metres.
+#
+# A walled court in the middle with a walk around it. The health pack is inside the court.
+# Blue starts in the west, red in the east. Health packs: 1.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml, which also explains how grid maps work).
+
+schema: map/2
+id: dm_cloister
+name: The Cloister
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  ...............
+  ...............
+  ...==.===.==...
+  ...|.......|...
+  B.............R
+  B_.|...+...|._R
+  B.............R
+  ...|.......|...
+  ...==.===.==...
+  ...............
+  ...............
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  "B": {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  "R": {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  "|": {place: [{piece: wall, yaw: 90}]}                  # full wall running north-south
+  "=": {place: [{piece: wall}]}                           # full wall running east-west
+  "+": {floor: floor_wood, zone: {name: health, radius: 1.5}}      # a health pack
+
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
+walls:
+  barrier: 1000
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 977

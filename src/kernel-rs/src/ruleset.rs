@@ -31,6 +31,7 @@ pub fn setup(world: &mut World) {
     world.m.respawns.clear();
     world.m.reveals.clear();
     world.m.spawn_index = vec![0; teams];
+    world.m.packs = world.pack.map.zones.iter().filter(|z| z.name == "health").map(|_| 0.0).collect();
     world.m.flag = None;
     world.m.hill = None;
     let pack = world.pack.clone();
@@ -41,7 +42,16 @@ pub fn setup(world: &mut World) {
         }
         Scoring::Hill => {
             world.m.hill =
-                Some(Hill { owner: None, claimer: None, claim: 0.0, meter: vec![0.0; teams], secure: 0.0, stage: HillStage::Normal, penalty: 0.0 });
+                Some(Hill {
+                    owner: None,
+                    claimer: None,
+                    claim: 0.0,
+                    meter: vec![0.0; teams],
+                    secure: 0.0,
+                    stage: HillStage::Normal,
+                    penalty: 0.0,
+                    open: world.pack.rules.unlock_time <= 0.0,
+                });
         }
         _ => {}
     }
@@ -192,8 +202,14 @@ fn tick_hill(world: &mut World, hill: &mut Hill, dt: f64) {
     let area = zone(&pack, "hill", None).expect("king of the hill needs a `hill` zone");
     let on_hill: Vec<u8> = teams_in(world, area).into_iter().map(|f| f.0).collect();
 
+    // the hill cannot be claimed until `unlock_time` into the round, so getting there first is not enough
+    if !hill.open && world.m.time >= rules.unlock_time {
+        hill.open = true;
+        announce(world, "The hill is open".into(), None, "ult_ready", true);
+    }
+
     // claiming: one team on the hill, alone, that does not already own it
-    let alone = if on_hill.len() == 1 { Some(on_hill[0]) } else { None };
+    let alone = if on_hill.len() == 1 && hill.open { Some(on_hill[0]) } else { None };
     if alone.is_some() && alone != hill.owner {
         if hill.claimer != alone {
             hill.claimer = alone;
@@ -563,8 +579,85 @@ pub fn tick(world: &mut World) {
     tick_resources(world, dt);
     tick_statuses(world, dt);
     tick_respawns(world, dt);
+    tick_outside(world);
+    tick_zones(world, dt);
     tick_mode(world, dt);
     check_round_end(world);
+}
+
+/// A map with `outside: defeat` defeats any hero that has left it. It counts
+/// as the hero's own doing, so in a deathmatch the other side scores.
+fn tick_outside(world: &mut World) {
+    if !world.pack.map.outside_defeats {
+        return;
+    }
+    for id in world.hero_ids() {
+        let gone = {
+            let e = &world.entities[&id];
+            e.alive_flag() && !world.pack.map.inside(e.pos[0], e.pos[2])
+        };
+        if gone {
+            declare_defeat(world, id, id, None);
+            if world.m.phase != Phase::Playing {
+                return;
+            }
+        }
+    }
+}
+
+/// Two kinds of area any map can have, in any game mode.
+///
+/// A zone named `safe` makes the heroes standing in it immune to damage (only
+/// its own team's, if the zone names a team), and for `safe_linger` seconds
+/// after they step out.
+///
+/// A zone named `health` is a health pack: the first hurt hero to touch it
+/// gets `health_pack_amount` health, and it is gone for `health_pack_time`
+/// seconds. A hero at full health leaves it where it is.
+fn tick_zones(world: &mut World, dt: f64) {
+    let pack = world.pack.clone();
+    let (linger, amount, wait) = (pack.rules.safe_linger, pack.rules.health_pack_amount, pack.rules.health_pack_time);
+    let mut k = 0;
+    for zone in &pack.map.zones {
+        let (x, z) = zone.at;
+        if zone.name == "safe" {
+            let team = zone.team.as_deref().and_then(|t| pack.team_index(t));
+            for id in world.hero_ids() {
+                let e = world.ent_mut(id).unwrap();
+                let named = zone.team.is_none() || (team.is_some() && e.team == team);
+                if e.alive_flag() && named && hypot(e.pos[0] - x, e.pos[2] - z) <= zone.radius {
+                    let h = e.h_mut();
+                    match h.statuses.iter_mut().find(|(n, _)| &**n == "invulnerable") {
+                        Some((_, cur)) => cur.time = pymax(cur.time, linger),
+                        None => {
+                            let st = Status { time: linger, strength: 1.0, tick: 0.0, source: id, ability: None };
+                            h.statuses.push((name("invulnerable"), st));
+                        }
+                    }
+                }
+            }
+        } else if zone.name == "health" {
+            if world.m.packs[k] > 0.0 {
+                world.m.packs[k] = pymax(0.0, world.m.packs[k] - dt);
+            } else {
+                for id in world.hero_ids() {
+                    let hurt = {
+                        let e = &world.entities[&id];
+                        e.alive_flag()
+                            && e.pool("health").is_some_and(|p| p.value < p.max)
+                            && hypot(e.pos[0] - x, e.pos[2] - z) <= zone.radius
+                    };
+                    if hurt {
+                        let body = EffectBody::Resource { resource: name("health"), delta: amount };
+                        submit(world, Effect::new(EffectKind::Resource, id, id, id, None, Vec::new(), body));
+                        world.m.packs[k] = wait;
+                        break;
+                    }
+                }
+            }
+            k += 1;
+        }
+    }
 }
 
 fn tick_resources(world: &mut World, dt: f64) {

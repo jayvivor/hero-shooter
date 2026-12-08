@@ -1,0 +1,49 @@
+# THE STEPS: a deathmatch map, 60 by 44 metres.
+#
+# A raised platform in the middle holds the health pack, with stairs up from every side, and a raised block in two corners.
+# Blue starts in the west, red in the east. Health packs: 1.
+#
+# Both teams get the same map: the far half is the near half turned half a
+# circle (see undercroft.yaml, which also explains how grid maps work).
+
+schema: map/2
+id: dm_steps
+name: The Steps
+kit: dungeon
+symmetry: half-turn
+
+layout: |
+  ...............
+  .<H.........c..
+  ...............
+  ......v.v......
+  B.....HHH.....R
+  B_...<HTH<..._R
+  B.....HHH.....R
+  ......v.v......
+  ...............
+  ..c.........H<.
+  ...............
+
+legend:
+  ".": {}
+  "_": {floor: floor_wood}
+  "B": {floor: floor_wood, spawn: {team: blue, yaw: 90}}
+  "R": {floor: floor_wood, spawn: {team: red, yaw: -90}}
+  "c": {place: [{piece: crates, yaw: 20}, {piece: box_small, at: [1.5, 0, -1.2], yaw: 50}]}
+  "H": {place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a raised block, 2 m
+  "T": {zone: {name: health, radius: 1.5}, place: [{piece: foundation, at: [-1, 0, -1]}, {piece: foundation, at: [1, 0, -1]}, {piece: foundation, at: [-1, 0, 1]}, {piece: foundation, at: [1, 0, 1]}]}   # a health pack on top of a raised block
+  "<": {place: [{piece: stairs_half, at: [2, 0, 0], yaw: -90}]}    # stairs rising east (in the far half: west)
+  "v": {place: [{piece: stairs_half, at: [0, 0, -2], yaw: 0}]}     # stairs rising south (in the far half: north)
+
+# Nobody leaves: an unseen barrier stands on every wall, far taller than any leap,
+# and a hero that gets outside anyway is defeated.
+outside: defeat
+walls:
+  barrier: 1000
+  pieces: [wall, wall, wall, wall, wall_pillar, wall_window, wall_scaffold]
+  corner: pillar
+  torch_every: 4
+  torch_height: 2.3
+  banners: {blue: banner_blue, red: banner_red}
+  seed: 1005

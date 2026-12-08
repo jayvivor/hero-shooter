@@ -1,0 +1,14 @@
+# Team Deathmatch on The Hourglass. See ../default.yaml for the original on the Undercroft.
+
+schema: build/1
+name: Team Deathmatch - The Hourglass
+packs: ../../packs
+ruleset: standard
+map: dm_hourglass
+
+teams:
+  blue: [bolt, cinder, vesper, barkeep, sir_block, brute]
+  red: [gravehook, shiv, marrow, tagalong, tombstone, ram]
+
+player: bolt
+tweaks: {}

@@ -966,6 +966,11 @@ pub struct Rules {
     pub round_time: Option<f64>,
     pub respawn_time: f64,
     pub spawn_protection: f64,
+    /// Seconds a hero stays immune after stepping out of a `safe` zone.
+    pub safe_linger: f64,
+    /// A health pack (a zone named `health`): what it restores, and how long until it is back.
+    pub health_pack_amount: f64,
+    pub health_pack_time: f64,
     pub score_to_win: i64,
     /// The mode's name as the ruleset file gives it, e.g. "capture_the_flag".
     pub mode: String,
@@ -979,6 +984,8 @@ pub struct Rules {
     // king of the hill
     pub fill_time: f64,
     pub transfer_time: f64,
+    /// Seconds into a round before the hill can be claimed (0: from the start).
+    pub unlock_time: f64,
     pub soft_limit: f64,
     pub firm_limit: f64,
     pub hard_limit: f64,
@@ -1024,6 +1031,9 @@ impl Rules {
             round_time: get_num(m, "round_time").filter(|x| *x != 0.0),
             respawn_time: get_num(m, "respawn_time").unwrap_or(5.0),
             spawn_protection: get_num(m, "spawn_protection").unwrap_or(0.0),
+            safe_linger: get_num(m, "safe_linger").unwrap_or(0.5),
+            health_pack_amount: get_num(m, "health_pack_amount").unwrap_or(75.0),
+            health_pack_time: get_num(m, "health_pack_time").unwrap_or(20.0),
             score_to_win: get_num(m, "score_to_win").map(|x| x as i64).unwrap_or(if scoring == Scoring::Capture { 3 } else { 20 }),
             mode: get_str(m, "mode").unwrap_or("").to_string(),
             family: vec![id.to_string()],
@@ -1033,6 +1043,7 @@ impl Rules {
             pickup_radius: get_num(m, "pickup_radius").unwrap_or(1.6),
             fill_time: get_num(m, "fill_time").unwrap_or(100.0),
             transfer_time: get_num(m, "transfer_time").unwrap_or(1.0),
+            unlock_time: get_num(m, "unlock_time").unwrap_or(0.0),
             soft_limit: get_num(m, "soft_limit").unwrap_or(240.0),
             firm_limit: get_num(m, "firm_limit").unwrap_or(360.0),
             hard_limit: get_num(m, "hard_limit").unwrap_or(480.0),
@@ -1116,6 +1127,43 @@ pub struct MapDef {
     pub pieces: usize,
     /// Named areas a game mode plays around.
     pub zones: Vec<Zone>,
+    /// Which squares of a grid map have floor (None for a map made of boxes).
+    pub squares: Option<Squares>,
+    /// `outside: defeat`: a hero that leaves the map is defeated.
+    pub outside_defeats: bool,
+}
+
+/// The floor of a grid map: `floor[row][column]`, rows from the far (north) side.
+#[derive(Clone, Debug)]
+pub struct Squares {
+    pub cell: f64,
+    pub width: usize,
+    pub height: usize,
+    pub floor: Vec<Vec<bool>>,
+}
+
+/// Metres past the last square of floor (or the bounds) before a hero counts as outside.
+pub const OUTSIDE_MARGIN: f64 = 1.5;
+
+impl MapDef {
+    /// Whether a spot on the ground is in the map: on a square of floor, or
+    /// within a step of one (walls stand on the edges of squares). A map made
+    /// of boxes has no squares, so its bounds are used. Height does not matter.
+    pub fn inside(&self, x: f64, z: f64) -> bool {
+        let Some(sq) = &self.squares else {
+            return self.min.0 - OUTSIDE_MARGIN <= x && x <= self.max.0 + OUTSIDE_MARGIN && self.min.1 - OUTSIDE_MARGIN <= z && z <= self.max.1 + OUTSIDE_MARGIN;
+        };
+        for dx in [0.0, -OUTSIDE_MARGIN, OUTSIDE_MARGIN] {
+            for dz in [0.0, -OUTSIDE_MARGIN, OUTSIDE_MARGIN] {
+                let ix = ((x + dx) / sq.cell + sq.width as f64 / 2.0).floor();
+                let iz = (sq.height as f64 / 2.0 - (z + dz) / sq.cell).floor();
+                if ix >= 0.0 && iz >= 0.0 && (ix as usize) < sq.width && (iz as usize) < sq.height && sq.floor[iz as usize][ix as usize] {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 /// A named circle on the ground, sometimes owned by a team: a hill, a flag

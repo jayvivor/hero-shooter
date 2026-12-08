@@ -24,6 +24,14 @@ match:
   warmup: 3                # seconds of countdown before anyone can act
   respawn_time: 5
   spawn_protection: 1.5    # seconds of invulnerability after respawning
+  # Two kinds of area a map can mark, in any game mode (a map marks one with
+  # `zone: {name: ..., radius: ...}` on a square):
+  #   health   a health pack: the first hurt hero to touch it is healed, then it is gone for a while
+  #   safe     heroes standing in it cannot be damaged; give the zone a `team` to protect only that
+  #            team. No map has one yet: it is here for spawn rooms, if spawn camping needs stopping.
+  health_pack_amount: 75   # health a pack restores
+  health_pack_time: 20     # seconds until a taken pack is back
+  safe_linger: 0.5         # seconds a hero stays protected after stepping out of a safe zone
 
 collision:
   enemies_block: true      # enemy heroes cannot walk through each other

@@ -129,8 +129,11 @@ class SenseSettings(Strict):
     view_degrees: float = Field(103, gt=0, le=360)
     view_degrees_vertical: float = Field(70, gt=0, le=180)
     wall_rays: int = Field(7, ge=1)
+    wall_pitches: list[float] = [0.0, -15.0, -40.0, 30.0]   # degrees: each ray is cast level, then at these heights,
+                                                            # so floors, steps, ledges and low walls show up
     wall_distance: float = Field(30, gt=0)
     thing_slots: int = Field(4, ge=0)
+    pack_slots: int = Field(2, ge=0)            # nearest health packs on screen; 0 = none
     own_pools: int = Field(2, ge=0)
     own_position: bool = False
     kill_feed: bool = True
@@ -432,11 +435,14 @@ def composition_text(heroes, roster):
 # -------------------------------------------------------------------- network
 
 MARKERS = 3            # objective markers an agent can be shown: the flag or hill, its own goal, the enemy's goal
+PACK_SIZE = 5          # on screen, sine and cosine of the direction to it, distance, whether it is there to take
+PACK_HEIGHT = 2.5      # a health pack shows as a marker this far above its spot, so one on a raised block can be seen
 MARKER_SIZE = 5        # shown, sine and cosine of the direction to it, distance, whether the agent is at it
 FLAG_SENSES = 7        # home, dropped, away, carried by us, carried by them, capture progress, time until it is back
-HILL_SENSES = 13       # ours, theirs, we are claiming, they are claiming, claim progress, our meter, their meter,
+HILL_SENSES = 15       # ours, theirs, we are claiming, they are claiming, claim progress, our meter, their meter,
                        # securing progress, overtime, sudden death, respawn penalty,
-                       # and the share of the time left before overtime and before sudden death
+                       # the share of the time left before overtime and before sudden death,
+                       # whether the hill is still locked, and the share of the lock that is left
 
 
 def describe_modes(cfg, packs, teams):
@@ -466,6 +472,8 @@ def describe_modes(cfg, packs, teams):
         mask[:count] = [1.0] * count                      # every match is told which kind of game it is
         mode = {"name": name, "index": index, "slot": kinds.index(pack.mode or Path(build).stem), "build": build,
                 "kind": "none", "map": pack.map,
+                "deathmatch": pack.mode == "team_deathmatch",
+                "packs": [(z["at"][0], z["at"][1]) for z in zones if z["name"] == "health"],     # in the order of Match.packs
                 "round_time": pack.round_time, "score_to_win": pack.score_to_win}
         if pack.mode == "capture_the_flag":
             goals = {teams.index(z["team"]): (z["at"][0], z["at"][1], z["radius"]) for z in zones
@@ -483,6 +491,7 @@ def describe_modes(cfg, packs, teams):
             mask[hill_at:hill_at + HILL_SENSES] = [1.0] * HILL_SENSES
             mode.update(kind="hill", hill=(hill[0]["at"][0], hill[0]["at"][1], hill[0]["radius"]),
                         transfer_time=max(float(numbers["transfer_time"]), 1e-6),
+                        unlock_time=max(float(numbers.get("unlock_time", 0.0)), 1e-6),
                         soft_limit=max(float(numbers["soft_limit"]), 1e-6), firm_limit=max(float(numbers["firm_limit"]), 1e-6))
         mode["mask"] = mask
         modes.append(mode)
@@ -536,8 +545,8 @@ def build_spec(cfg, packs, roster):
     if len(teams) < 2:
         raise SystemExit("the map needs spawn points for two teams")
     modes, objective = describe_modes(cfg, packs, teams)
-    total = (me + game + objective + len(ray_cols) + (3 if senses.hit_direction else 0) + (4 if senses.hearing else 0)
-             + (allies + enemies) * per_hero + int(senses.thing_slots) * per_thing)
+    total = (me + game + objective + len(ray_cols) * len(senses.wall_pitches) + (3 if senses.hit_direction else 0) + (4 if senses.hearing else 0)
+             + int(senses.pack_slots) * PACK_SIZE + (allies + enemies) * per_hero + int(senses.thing_slots) * per_thing)
 
     encoder, memory = int(net.encoder), int(net.memory)
     layout, at = [], 0
@@ -634,6 +643,36 @@ def nearest_slots(features, mask, distance, slots):
         picked = features[np.arange(n)[:, None], order] * found[:, :, None]
         out[:, :picked.shape[1], :] = picked
     return out.reshape(n, slots * width)
+
+
+def sense_packs(match, mode, view, senses, pos, yaw, pitch, alive, half_wide, half_tall):
+    """The nearest health packs on each agent's screen: where, and whether
+    each is there to take. A pack behind a wall or out of view is not sensed,
+    like anything else, so a player has to remember where it saw one."""
+    slots, n = int(senses.pack_slots), pos.shape[0]
+    spots = mode["packs"]
+    if not spots:
+        return np.zeros((n, slots * PACK_SIZE))
+    where = np.array([(x, PACK_HEIGHT, z) for x, z in spots], dtype=np.float64)
+    ready = np.array(match.packs, dtype=np.float64) <= 0.0
+    eye = pos + np.array([0.0, 1.5, 0.0])
+    delta = where[None, :, :] - eye[:, None, :]
+    flat = np.hypot(delta[:, :, 0], delta[:, :, 2])
+    distance = np.sqrt(flat ** 2 + delta[:, :, 1] ** 2)
+    bearing = wrap_angle(np.arctan2(delta[:, :, 0], delta[:, :, 2]) - yaw[:, None])
+    elevation = np.arctan2(delta[:, :, 1], flat) - pitch[:, None]
+    seen = alive[:, None] & (np.abs(bearing) <= half_wide) & (np.abs(elevation) <= half_tall) & (distance <= 2.0 * senses.wall_distance)
+    check = seen & (distance > 0.5)                    # a wall in the way hides it
+    if check.any():
+        i, t = np.nonzero(check)
+        hidden = view.blocked([tuple(v) for v in eye[i].tolist()], [tuple(v) for v in delta[i, t].tolist()],
+                               (distance[i, t] - 0.3).tolist())
+        seen[i[hidden > 0], t[hidden > 0]] = False
+    features = np.concatenate([
+        np.ones((n, len(spots), 1)), np.sin(bearing)[:, :, None], np.cos(bearing)[:, :, None],
+        np.minimum(flat / 30.0, 2.0)[:, :, None], np.broadcast_to(ready[None, :, None], (n, len(spots), 1)),
+    ], axis=2)
+    return nearest_slots(features, seen, distance, slots)
 
 
 def sense_things(things, view, cfg, spec, thing_vectors, pos, yaw, pitch, alive, team, half_wide, half_tall):
@@ -742,6 +781,9 @@ def sense_objective(match, spec, mode, pos, yaw, team):
         out[:, hill_at + 10] = min(hill["penalty"] / 10.0, 1.0)
         out[:, hill_at + 11] = min(max(mode["soft_limit"] - match.time, 0.0) / mode["soft_limit"], 1.0)   # the clock a player sees
         out[:, hill_at + 12] = min(max(mode["firm_limit"] - match.time, 0.0) / mode["firm_limit"], 1.0)
+        opens_in = float(hill.get("opens_in", 0.0))
+        out[:, hill_at + 13] = opens_in > 0.0
+        out[:, hill_at + 14] = min(opens_in / mode["unlock_time"], 1.0)
     return out * np.asarray(mode["mask"])
 
 
@@ -832,8 +874,13 @@ def build_senses(match, scene, cfg, spec, mode, net, last_action, hit_from, nois
     parts.append(sense_objective(match, spec, mode, pos, yaw, team))
 
     # ---- walls across the view
-    rays = view.lidar(places, yaw.tolist(), spec["ring"], spec["ray_cols"], float(senses.wall_distance))
+    rays = view.lidar(places, yaw.tolist(), spec["ring"], spec["ray_cols"], float(senses.wall_distance),
+                      [math.radians(p) for p in senses.wall_pitches])
     parts.append(rays / senses.wall_distance)
+
+    # ---- health packs on screen
+    if senses.pack_slots:
+        parts.append(sense_packs(match, mode, view, senses, pos, yaw, pitch, alive, half_wide, half_tall))
 
     # ---- which way damage just came from, and the nearest thing heard off screen
     if senses.hit_direction:
