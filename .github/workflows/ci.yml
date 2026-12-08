@@ -12,7 +12,9 @@
 # Terraform is only ever applied by hand. A change of image or settings replaces
 # or restarts the pod, and a pod that is on costs money, so no push does that.
 #
-# ---- Set these once, in the repository's Settings > Secrets and variables > Actions
+# ---- Set these once, in the repository's Settings > Environments > production
+#      (A job only sees an environment's secrets and variables if it names the environment, so the
+#      image, plan and apply jobs all say `environment: production`. The tests need none.)
 #
 # Variables
 #   IMAGE_REPOSITORY    where the image goes, without a tag: docker.io/YOU/hero-train
@@ -33,7 +35,9 @@
 #
 # The pod trusts the SSH keys in your RunPod account, so none is needed here.
 #
-# To make applying wait for your approval: Settings > Environments > production > Required reviewers.
+# Leave `production` without required reviewers: they would make every job that names it wait for
+# approval, the image and the plan included, on every push. Applying is already a choice: it only
+# runs when you start the workflow by hand and tick its box.
 
 name: CI
 
@@ -149,6 +153,7 @@ jobs:
   # ------------------------------------------------------------------ image
   image:
     name: Training image
+    environment: production                               # where its secrets and variables are kept
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -218,6 +223,7 @@ jobs:
   plan:
     name: Terraform plan
     needs: image
+    environment: production
     # pull requests from forks get no secrets, so there is nothing to plan with
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -269,7 +275,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.apply
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: production                               # add required reviewers to it and this waits for you
+    environment: production
     concurrency: terraform-state
     defaults:
       run:
