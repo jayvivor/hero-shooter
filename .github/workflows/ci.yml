@@ -1,9 +1,12 @@
 # Tests, the training image, and the pod.
 #
-#   every pull request and push to main   run the tests; build the image (no push on pull requests);
-#                                         show what Terraform would change. The tests block nothing.
-#   push to main                          also push the image, when something that goes into it changed
-#   run by hand (Actions > CI > Run)      optionally build and push the image, and apply Terraform
+#   every pull request and push to main   run the tests; show what Terraform would change. The tests
+#                                         block nothing.
+#   the image                             is tagged with a fingerprint of what goes into it (the Rust
+#                                         kernel, the senses helper, the supervisor's scripts). If that
+#                                         tag is not in the registry it is built and pushed (on a pull
+#                                         request: built only). If it is, nothing happens.
+#   run by hand (Actions > CI > Run)      optionally apply Terraform, with this commit's image
 #
 # Nothing Terraform prints reaches the log: this repository's logs are open to everyone. The plan
 # is kept in the state bucket instead (<prefix>-plans/<run>/plan.txt), and the log names only the
@@ -48,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       build_image:
-        description: Build and push the training image from this commit
+        description: Build and push the training image again, even though it is in the registry
         type: boolean
         default: false
       apply:
@@ -56,7 +59,7 @@ on:
         type: boolean
         default: false
       image:
-        description: "Image for the pod, with its tag. Empty: the one just built, or else TRAIN_IMAGE"
+        description: "Image for the pod, with its tag. Empty: this commit's image"
         type: string
         default: ""
       running:
@@ -158,38 +161,40 @@ jobs:
     timeout-minutes: 90
     outputs:
       image: ${{ steps.name.outputs.image }}
-      pushed: ${{ steps.name.outputs.push }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Decide what to do
         id: name
         env:
           REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
-          BEFORE: ${{ github.event.before }}
           ASKED: ${{ inputs.build_image }}
         run: |
-          tag="$(git rev-parse --short=12 HEAD)"
-          echo "image=${REPOSITORY:-hero-train}:$tag" >> "$GITHUB_OUTPUT"
+          # The tag is a fingerprint of what can only reach a pod inside the image: the Rust kernel, the
+          # senses helper, the supervisor's scripts and the build files. (Content, settings, builds and
+          # the training code reach a pod through the buckets and git.) The same inputs always give
+          # the same tag, so the question is simply whether that image is in the registry yet. It
+          # does not matter which push changed what, or whether an earlier build failed.
+          tag="$(git ls-tree HEAD -- src/kernel-rs src/training/senses-rs src/scripts/training train.Dockerfile docker-bake.hcl | sha256sum | cut -c1-12)"
+          image="${REPOSITORY:-hero-train}:$tag"
+          there=false
+          if [ -n "$REPOSITORY" ] && docker manifest inspect "$image" > /dev/null 2>&1; then there=true; fi
           build=false; push=false
-          case "$GITHUB_EVENT_NAME" in
-            pull_request) build=true ;;                     # prove it still builds; nothing is pushed
-            workflow_dispatch) if [ "$ASKED" = "true" ]; then build=true; push=true; fi ;;
-            push)
-              # only what is baked into the image; content, settings, builds and Python code reach a pod through buckets
-              if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE" 2>/dev/null \
-                 || git diff --name-only "$BEFORE" HEAD | grep -qE '^(src/kernel-rs/|src/training/senses-rs/|train\.Dockerfile$|docker-bake\.hcl$)'; then
-                build=true; push=true
-              fi ;;
-          esac
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$there" = "false" ]; then build=true; fi         # prove it still builds; nothing is pushed
+          elif [ "$there" = "false" ] || [ "$ASKED" = "true" ]; then
+            build=true; push=true
+          fi
           if [ "$push" = "true" ] && [ -z "$REPOSITORY" ]; then
             echo "::error::set the IMAGE_REPOSITORY variable (docker.io/YOU/hero-train) before an image can be pushed"; exit 1
           fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "push=$push" >> "$GITHUB_OUTPUT"
-          echo "build: $build, push: $push, image: ${REPOSITORY:-hero-train}:$tag" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$push" = "true" ]; then what="building and pushing it"
+          elif [ "$build" = "true" ]; then what="building it to check it builds; not pushing (a pull request)"
+          else what="already in the registry; nothing to build"; fi
+          echo "### Image \`$image\`: $what" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Make room                                   # PyTorch and its NVIDIA libraries are several gigabytes
         if: steps.name.outputs.build == 'true'
@@ -236,7 +241,8 @@ jobs:
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
-      IMAGE: ${{ inputs.image || (needs.image.outputs.pushed == 'true' && github.event_name == 'workflow_dispatch' && needs.image.outputs.image) || vars.TRAIN_IMAGE }}
+      # by hand: the image of this commit (or the one you name). On a push: the one the pod runs now.
+      IMAGE: ${{ inputs.image || (github.event_name == 'workflow_dispatch' && needs.image.outputs.image) || vars.TRAIN_IMAGE }}
       RUNNING: ${{ inputs.running || 'true' }}
     steps:
       - uses: actions/checkout@v6
@@ -284,7 +290,7 @@ jobs:
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
-      IMAGE: ${{ inputs.image || (needs.image.outputs.pushed == 'true' && needs.image.outputs.image) || vars.TRAIN_IMAGE }}
+      IMAGE: ${{ inputs.image || needs.image.outputs.image }}
       RUNNING: ${{ inputs.running }}
     steps:
       - uses: actions/checkout@v6
