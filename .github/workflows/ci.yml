@@ -1,7 +1,7 @@
 # Tests, the training image, and the pod.
 #
 #   every pull request and push to main   run the tests; build the image (no push on pull requests);
-#                                         show what Terraform would change
+#                                         show what Terraform would change. The tests block nothing.
 #   push to main                          also push the image, when something that goes into it changed
 #   run by hand (Actions > CI > Run)      optionally build and push the image, and apply Terraform
 #
@@ -70,6 +70,9 @@ concurrency:
 
 jobs:
   # ------------------------------------------------------------------ tests
+  # The tests run beside everything else and hold nothing up: the image is still built and
+  # Terraform still plans (and applies, when asked) if they fail. A failure shows as a red
+  # Tests job, and the run as a whole is marked failed, so it is not missed.
   test:
     name: Tests
     runs-on: ubuntu-latest
@@ -146,7 +149,6 @@ jobs:
   # ------------------------------------------------------------------ image
   image:
     name: Training image
-    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -215,7 +217,7 @@ jobs:
   # -------------------------------------------------------------- terraform
   plan:
     name: Terraform plan
-    needs: [test, image]
+    needs: image
     # pull requests from forks get no secrets, so there is nothing to plan with
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

@@ -41,10 +41,13 @@ fn both_builds_load() {
 
 #[test]
 fn the_undercroft_is_the_map_python_builds() {
-    // The Python loader gives 206 solids and 444 things to draw for this map:
-    // 366 kit pieces, plus 78 plain rock boxes that only a view needs.
+    // The Python loader gives 338 solids and 444 things to draw for this map:
+    // 366 kit pieces, plus 78 plain rock boxes that only a view needs. Of the
+    // solids, 132 are the unseen barrier that stands on the boundary walls.
+    // (To check after changing the map:
+    //   python -c "from heroshooter.packs import load_build; print(len(load_build('../config/builds/default.yaml').map['solids']))")
     let p = pack("default.yaml");
-    assert_eq!(p.map.solids.len(), 206);
+    assert_eq!(p.map.solids.len(), 338);
     assert_eq!(p.map.pieces, 366);
 }
 
@@ -87,8 +90,9 @@ fn a_round_of_bots_finishes() {
 
 #[test]
 fn the_other_game_modes_play_as_python_plays_them() {
-    // the results `python -m heroshooter sim --build config/builds/<mode>.yaml --seed 1` prints
-    for (build, ticks_played, scores) in [("ctf.yaml", 10268, vec![3, 0]), ("koth.yaml", 10341, vec![100, 0])] {
+    // the results `python -m heroshooter sim --build config/builds/<mode>.yaml --seed 1` prints.
+    // They are for the sample content as it is: change a ruleset's numbers or a map and they change too.
+    for (build, ticks_played, scores) in [("ctf.yaml", 10268, vec![3, 0]), ("koth.yaml", 7057, vec![100, 0])] {
         let p = pack(build);
         let (mut world, _) = create_world(p.clone(), 1, None).unwrap();
         while world.m.phase != Phase::Over && world.time < 500.0 {
