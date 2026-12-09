@@ -68,13 +68,25 @@ panels:
     smooth: 5
 
   - title: Randomness
-    note: How undecided each player's choices are. It falls as a player settles on something.
+    note: How undecided each player's choices are. With the shipped menus it starts near 12.3 (every option as likely as any other) and falls as a player settles on something.
     table: players
     x: update
     y: entropy
     split: label
     require: matches
     smooth: 5
+    decimals: 2
+
+  - title: Average turn
+    note: Each player's turns averaged, as a share of the fastest turn. Near 0 it turns one way as often as the other; far from 0 it is spinning.
+    table: players
+    x: update
+    y: average_turn
+    split: label
+    require: matches
+    smooth: 5
+    range: [-1, 1]
+    line: 0
     decimals: 2
 
   - title: Match length

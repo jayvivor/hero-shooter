@@ -30,12 +30,14 @@ game by the same rules.
                team owns; the players on the hill who stop an enemy taking
                it, or stop an enemy winning, are paid for as long as they do.
                Standing on your own hill with no enemy on it pays nothing.
-    looking    up and down, a player chooses a height to look at
-               (`senses.look`). Left and right, and sidestepping, it chooses
-               how hard to turn or step, measured from its own resting
-               amount: the amount it has averaged lately produces nothing
-               (`play.rest_rate`), so a player turns because of what it
-               senses, not out of habit.
+    controls   stepping, turning and looking are each a short menu
+               (`controls`): do nothing, or one of a few fixed steps either
+               way. A player picks one option from each menu at every
+               decision, as a person holds a key or does not, and moves the
+               mouse a little, a lot, or not at all. "Do not turn" is an
+               option like any other, and a network starts out as likely to
+               pick any option as any other. Up and down, the options are
+               heights to look at (`senses.look`).
     ladder     a win adds a fixed amount of rating, a loss takes it away.
     check-ins  the run is saved as it goes and carries on from where it
                stopped; copies of every network are kept at intervals; a
@@ -64,14 +66,13 @@ import concurrent.futures
 import contextlib
 import csv
 import json
-import math
 import signal
 import sys
 import time
 from collections import deque
 from multiprocessing import connection, shared_memory
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
 import numpy as np
 import yaml
@@ -117,7 +118,21 @@ class PlaySettings(Strict):
     rollout: int = Field(256, ge=2)
     overlap: bool = True
     stagger: float = Field(0.25, ge=0, lt=1)
-    rest_rate: float = Field(0.25, ge=0, le=1)
+    rest_rate: float = Field(0.25, ge=0, le=1)      # no longer used: kept so older settings files still load
+
+
+Steps = Annotated[List[Annotated[float, Field(gt=0, le=1)]], Field(min_length=1)]
+
+
+class ControlSettings(Strict):
+    """The menu a player picks from for each control, at every decision. A
+    menu is: do nothing, or one of these steps, either way. A step is a share
+    of the most that control can do: 1 is full speed, the fastest turn
+    (`senses.turn_speed`), or as far up or down as a view goes."""
+    sidestep: Steps = [1.0]
+    forward: Steps = [1.0]
+    turn: Steps = [0.015, 0.03, 0.06, 0.1, 0.16, 0.24, 0.35, 0.5, 0.7, 1.0]
+    look: Steps = [0.25, 0.5, 0.75, 1.0]
 
 
 class HillRewards(Strict):
@@ -143,7 +158,7 @@ class LearningSettings(Strict):
     value_weight: float = Field(0.5, ge=0)
     entropy: float = Field(0.003, ge=0)
     max_gradient: float = Field(1.0, gt=0)
-    spread: float = Field(0.6, gt=0)
+    spread: float = Field(0.6, gt=0)                # no longer used: kept so older settings files still load
     win: float = 1.0
     loss: float = -1.0
     draw: float = 0.0
@@ -176,15 +191,28 @@ class Settings(Strict):
     senses: evolve.SenseSettings = Field(default_factory=evolve.SenseSettings)
     network: NetworkSettings = Field(default_factory=NetworkSettings)
     play: PlaySettings = Field(default_factory=PlaySettings)
+    controls: ControlSettings = Field(default_factory=ControlSettings)
     learning: LearningSettings = Field(default_factory=LearningSettings)
     checkins: CheckinSettings = Field(default_factory=CheckinSettings)
 
 
 TIME_MAJOR = ("senses", "actions", "chance", "value", "owner", "reset", "done", "active", "reward", "gain", "target")   # held as (decision, seat)
-SHARED = [("senses", np.float32), ("actions", np.float32), ("rewards", np.float32), ("done", np.uint8), ("owner", np.int32),
-          ("rest", np.float64)]
-MOVES = 4          # the choices that are amounts, not buttons: right/left, forward/back, turn, look up/down
-RESTED = [0, 2]    # the amounts measured from a player's own resting amount: right/left and turn
+SHARED = [("senses", np.float32), ("actions", np.float32), ("rewards", np.float32), ("done", np.uint8), ("owner", np.int32)]
+MENUS = ("sidestep", "forward", "turn", "look")     # the controls that are a menu: right/left, forward/back, turn, look up/down
+MOVES = len(MENUS)
+# A network's output layers: one set of scores per menu, then a leaning per button. (The menus' layers carry
+# "pick_" because a PyTorch network cannot have a layer called `forward`.)
+HEADS = tuple("pick_" + name for name in MENUS) + ("buttons",)
+# A seat's choices are one row: the option it picked from each menu (counted from 0), then each button (1 pressed, 0 not).
+
+
+def menus_of(cfg):
+    """Each menu's options, as amounts from -1 to 1: every step one way, nothing, every step the other way."""
+    menus = []
+    for name in MENUS:
+        steps = sorted(set(float(step) for step in getattr(cfg.controls, name)))
+        menus.append(np.array([-step for step in reversed(steps)] + [0.0] + steps))
+    return menus
 
 
 def match_columns(teams):
@@ -266,6 +294,7 @@ def describe_game(cfg):
         "vectors": {"hero_vectors": np.broadcast_to(np.eye(heroes), (lobby, heroes, heroes)),
                     "thing_vectors": np.broadcast_to(np.eye(kinds), (lobby, kinds, kinds))},
         "bits": (1 << np.arange(len(hs.BUTTONS))).astype(np.float64),
+        "menus": menus_of(cfg),
         "replay_builds": None,
     }
 
@@ -348,22 +377,22 @@ def sense_match(game, state):
     return senses
 
 
-def apply_actions(game, state, actions, rest=None):
-    """Turn every seat's choices into inputs and play on to the next decision.
+def moves_of(menus, actions):
+    """The amount, -1 to 1, that each seat's pick from each menu stands for."""
+    picks = np.rint(np.asarray(actions)[:, :MOVES]).astype(np.int64)
+    moves = np.empty(picks.shape, dtype=np.float64)
+    for k, menu in enumerate(menus):
+        moves[:, k] = menu[np.clip(picks[:, k], 0, len(menu) - 1)]
+    return moves
 
-    rest: each seat's resting amounts, (seats, MOVES). Left out, they are
-    looked up in game["rest"] (one row per player) if that is there.
-    """
+
+def apply_actions(game, state, actions):
+    """Turn every seat's choices into inputs and play on to the next decision."""
     cfg, spec, match = game["shared"], game["spec"], state["match"]
     step = int(cfg.match.decide_every)
     turn = float(cfg.senses.turn_speed) * step / spec["tick_rate"]
     n = len(state["agents"])
-    amounts = actions[:, :MOVES].astype(np.float64)
-    if rest is None and game.get("rest") is not None:
-        rest = game["rest"][np.asarray(state["agents"], dtype=np.int64)]
-    if rest is not None:
-        amounts = amounts - rest                                                 # measured from the player's resting amount
-    moves = np.tanh(amounts)
+    moves = moves_of(game["menus"], actions)
     buttons = actions[:, MOVES:] > 0.5
     inputs = np.empty((n, 5), dtype=np.float64)
     inputs[:, 0] = moves[:, 0]                                                   # right / left
@@ -546,7 +575,6 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
     game["cfg"] = cfg
     held = {name: attach_block(block["name"]) for name, block in blocks.items()}
     area = {name: np.ndarray(blocks[name]["shape"], dtype=blocks[name]["dtype"], buffer=held[name].buf) for name in blocks}
-    game["rest"] = area["rest"]                         # the main process keeps these up to date
     team_size = game["team_size"]
     reward_for = {"win": float(cfg.learning.win), "loss": float(cfg.learning.loss), "draw": float(cfg.learning.draw)}
     reward_for["scoreless"] = reward_for["draw"] if cfg.learning.scoreless_draw is None else float(cfg.learning.scoreless_draw)
@@ -592,7 +620,6 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
                 area["senses"][first + k] = sense_match(game, states[k])
             conn.send(("ready", None))
     finally:
-        game["rest"] = None
         area.clear()
         for block in held.values():
             try:
@@ -601,37 +628,19 @@ def worker_loop(conn, cfg, first, count, blocks, replay_builds, project):
                 pass
 
 
-# ---------------------------------------------------------------- resting amounts
-# A hand at rest on a mouse turns nothing: "no turn" is wherever the hand
-# sits. A network has no such thing. Whatever amount it proposes when nothing
-# calls for a turn is a steady spin, however small. So each player has a
-# resting amount for turning and for sidestepping, and its choice is measured
-# from it (apply_actions). The resting amount is moved, a little after every
-# stretch of play, toward whatever makes the player's average turn and
-# sidestep come out at nothing. What is left is how its choices differ from
-# its habit, which is its response to what it senses.
+# ------------------------------------------------------------------ how players move
 
-def note_rest(tally, actions, owner, active, rest):
-    """Count one decision of every seat toward each player's average turn and
-    sidestep as they were actually made (after the resting amount)."""
+def note_moves(since, menus, actions, owner, active):
+    """Count one decision of every seat toward each player's average sidestep
+    and turn, for the report. A player that turns one way as often as the
+    other averages nothing; one that spins averages far from it."""
     owner = np.asarray(owner).reshape(-1).astype(np.int64)
     keep = np.asarray(active).reshape(-1) > 0.5
-    amounts = np.asarray(actions).reshape(owner.size, -1)[:, RESTED].astype(np.float64)
-    made = np.tanh(amounts - rest[owner][:, RESTED])
-    players = tally["count"].size
-    for j in range(len(RESTED)):
-        tally["sum"][:, j] += np.bincount(owner[keep], weights=made[keep, j], minlength=players)
-    tally["count"] += np.bincount(owner[keep], minlength=players)
-
-
-def settle_rest(rest, tally, rate):
-    """Move each player's resting amounts toward what makes its average turn
-    and sidestep nothing, then start the count again."""
-    seen = tally["count"] > 0
-    for j, column in enumerate(RESTED):
-        rest[seen, column] += rate * tally["sum"][seen, j] / tally["count"][seen]
-    tally["sum"][...] = 0.0
-    tally["count"][...] = 0
+    moves = moves_of(menus, np.asarray(actions).reshape(owner.size, -1))
+    players = since["moved"].size
+    since["sidestep"] += np.bincount(owner[keep], weights=moves[keep, 0], minlength=players)
+    since["turn"] += np.bincount(owner[keep], weights=moves[keep, 2], minlength=players)
+    since["moved"] += np.bincount(owner[keep], minlength=players)
 
 
 # --------------------------------------------------------------------- ladder
@@ -718,6 +727,7 @@ def fresh_totals(agent_count, mode_count):
         "learned": np.zeros(agent_count, dtype=np.int64), "policy_loss": np.zeros(agent_count),
         "value_loss": np.zeros(agent_count), "entropy": np.zeros(agent_count), "value_fit": np.zeros(agent_count),
         "skipped": np.zeros(agent_count, dtype=np.int64),
+        "sidestep": np.zeros(agent_count), "turn": np.zeros(agent_count), "moved": np.zeros(agent_count, dtype=np.int64),
     }
 
 
@@ -743,21 +753,23 @@ def serve(conns, book):
 def make_player(senses, actions, cfg, device):
     """One player's network: two layers that read the senses, a memory that
     is carried from one decision to the next, a layer that reads the memory,
-    then two outputs: what to do, and how well the player thinks the match is
-    going (used only while learning)."""
+    then its outputs: a score for every option of every menu, a leaning
+    toward every button, and how well the player thinks the match is going
+    (used only while learning). `actions` is the length of a seat's row of
+    choices: one per menu, then one per button."""
     width, memory = int(cfg.network.width), int(cfg.network.memory)
+    sizes = [len(menu) for menu in menus_of(cfg)] + [actions - MOVES]
     player = torch.nn.ModuleDict({
         "read": torch.nn.Linear(senses, width),
         "think": torch.nn.Linear(width, width),
         "memory": torch.nn.GRUCell(width, memory),
         "after": torch.nn.Linear(memory, width),
-        "act": torch.nn.Linear(width, actions),
         "judge": torch.nn.Linear(width, 1),
-        # how widely a player's move amounts vary around what its network proposes (learned; stored as a logarithm)
-        "spread": torch.nn.ParameterDict({"log": torch.nn.Parameter(torch.full((MOVES,), math.log(float(cfg.learning.spread))))}),
     })
-    torch.nn.init.orthogonal_(player["act"].weight, 0.01)        # start with no leaning toward any choice
-    torch.nn.init.zeros_(player["act"].bias)
+    for name, size in zip(HEADS, sizes):
+        player[name] = torch.nn.Linear(width, size)
+        torch.nn.init.orthogonal_(player[name].weight, 0.01)    # start with no leaning: every option as likely as any other
+        torch.nn.init.zeros_(player[name].bias)
     torch.nn.init.orthogonal_(player["judge"].weight, 0.01)     # start out judging every match even, not at random
     torch.nn.init.zeros_(player["judge"].bias)
     return player.to(device)
@@ -768,50 +780,49 @@ def encode(player, senses):
 
 
 def decide(player, memory):
-    """From memory to: the proposed move amounts, the leaning toward each button, and the judged value."""
+    """From memory to: each menu's scores, the leaning toward each button, and the judged value."""
     reading = torch.relu(player["after"](memory))
-    out = player["act"](reading)
-    return out[:, :MOVES], out[:, MOVES:], player["judge"](reading)[:, 0]
+    return [player[name](reading) for name in HEADS[:-1]], player[HEADS[-1]](reading), player["judge"](reading)[:, 0]
 
 
-def log_spread(player):
-    return player["spread"]["log"].clamp(-3.0, 0.5)
+def draw(scores, leaning):
+    """Choices drawn at random: from each menu one option, as likely as its
+    score makes it, and each button pressed as often as its leaning says.
+    Returns one row per seat: the options picked, then the buttons."""
+    picks = []
+    for menu in scores:
+        chance = torch.rand_like(menu).clamp_min(1e-20)
+        picks.append((menu - torch.log(-torch.log(chance))).argmax(dim=-1))       # the same as drawing by the menu's odds
+    buttons = torch.bernoulli(torch.sigmoid(leaning))
+    return torch.cat([torch.stack(picks, dim=-1).to(buttons.dtype), buttons], dim=-1)
 
 
-def chance_of(player, mean, leaning, moves, buttons):
-    """The logarithm of how likely this network was to make these choices, and how undecided it was (entropy).
-
-    Move amounts are drawn around `mean` and then squashed into -1..1 before
-    they are used (apply_actions). The chance is of the amount before the
-    squash; the squash would add the same term to the old and new chance, so
-    their ratio is unaffected. The entropy is of the moves after the squash,
-    estimated from one fresh draw: drawing wider only counts as more varied
-    while the squashed moves really are more varied, not once they pile up
-    at full speed."""
-    logs = log_spread(player)
-    chance = (-0.5 * ((moves - mean) / logs.exp()) ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=1)
-    chance = chance - torch.nn.functional.binary_cross_entropy_with_logits(leaning, buttons, reduction="none").sum(dim=1)
-    noise = torch.randn_like(mean)
-    drawn = mean + logs.exp() * noise
-    before = (-0.5 * noise ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=1)
-    squeeze = torch.log(1.0 - torch.tanh(drawn) ** 2 + 1e-6).sum(dim=1)
-    undecided = -(before - squeeze)
-    undecided = undecided + torch.nn.functional.binary_cross_entropy_with_logits(
-        leaning, torch.sigmoid(leaning), reduction="none").sum(dim=1)
+def chance_of(scores, leaning, actions):
+    """The logarithm of how likely these scores and leanings were to give
+    these choices, and how undecided they are (entropy): most when every
+    option of every menu is as likely as any other and every button is a
+    coin toss, nothing when the same choices would be made every time."""
+    picks, buttons = actions[..., :MOVES].long(), actions[..., MOVES:]
+    chance = -torch.nn.functional.binary_cross_entropy_with_logits(leaning, buttons, reduction="none").sum(dim=-1)
+    undecided = torch.nn.functional.binary_cross_entropy_with_logits(
+        leaning, torch.sigmoid(leaning), reduction="none").sum(dim=-1)
+    for k, menu in enumerate(scores):
+        odds = torch.log_softmax(menu, dim=-1)
+        chance = chance + odds.gather(-1, picks[..., k:k + 1])[..., 0]
+        undecided = undecided - (odds.exp() * odds).sum(dim=-1)
     return chance, undecided
 
 
 def choose(player, senses, memory):
     """One decision for a batch of seats this player sits in. Choices are
-    drawn at random around what the network proposes; that is how a player
-    tries things. Returns the choices, how likely they were, the judged
-    value, and the new memory."""
+    drawn at random, by the odds the network gives them; that is how a
+    player tries things. Returns the choices, how likely they were, the
+    judged value, and the new memory."""
     memory = player["memory"](encode(player, senses), memory)
-    mean, leaning, value = decide(player, memory)
-    moves = mean + log_spread(player).exp() * torch.randn_like(mean)
-    buttons = torch.bernoulli(torch.sigmoid(leaning))
-    chance, undecided = chance_of(player, mean, leaning, moves, buttons)
-    return torch.cat([moves, buttons], dim=1), chance, value, memory
+    scores, leaning, value = decide(player, memory)
+    actions = draw(scores, leaning)
+    chance, undecided = chance_of(scores, leaning, actions)
+    return actions, chance, value, memory
 
 
 def replay_choices(player, senses, memory, reset, actions):
@@ -826,9 +837,8 @@ def replay_choices(player, senses, memory, reset, actions):
     for t in range(steps):
         memory = player["memory"](seen[t], memory * (1.0 - reset[t]).unsqueeze(1))
         memories.append(memory)
-    mean, leaning, value = decide(player, torch.stack(memories).reshape(steps * seats, -1))
-    flat = actions.reshape(steps * seats, -1)
-    chance, undecided = chance_of(player, mean, leaning, flat[:, :MOVES], flat[:, MOVES:])
+    scores, leaning, value = decide(player, torch.stack(memories).reshape(steps * seats, -1))
+    chance, undecided = chance_of(scores, leaning, actions.reshape(steps * seats, -1))
     return chance.reshape(steps, seats), undecided.reshape(steps, seats), value.reshape(steps, seats)
 
 
@@ -944,14 +954,16 @@ def stack_players(players, numbers):
         def stacked(read):
             return torch.stack([read(players[n]).detach() for n in numbers]).contiguous()
         out = {}
-        for name in ("read", "think", "after", "act", "judge"):
+        for name in ("read", "think", "after", "judge"):
             out[name + "_w"] = stacked(lambda p: p[name].weight.t())
             out[name + "_b"] = stacked(lambda p: p[name].bias)[:, None, :]
+        out["act_w"] = stacked(lambda p: torch.cat([p[name].weight for name in HEADS]).t())     # every output, side by side
+        out["act_b"] = stacked(lambda p: torch.cat([p[name].bias for name in HEADS]))[:, None, :]
+        out["sizes"] = [players[numbers[0]][name].out_features for name in HEADS]
         out["ih_w"] = stacked(lambda p: p["memory"].weight_ih.t())
         out["ih_b"] = stacked(lambda p: p["memory"].bias_ih)[:, None, :]
         out["hh_w"] = stacked(lambda p: p["memory"].weight_hh.t())
         out["hh_b"] = stacked(lambda p: p["memory"].bias_hh)[:, None, :]
-        out["logs"] = stacked(log_spread)[:, None, :]
         return out
 
 
@@ -967,9 +979,9 @@ def run_stacked(w, senses, memory):
     fresh = torch.tanh(gi[..., 2 * size:] + reset * gh[..., 2 * size:])
     memory = (1.0 - keep) * fresh + keep * memory
     reading = torch.relu(torch.baddbmm(w["after_b"], memory, w["after_w"]))
-    out = torch.baddbmm(w["act_b"], reading, w["act_w"])
+    out = torch.split(torch.baddbmm(w["act_b"], reading, w["act_w"]), w["sizes"], dim=-1)
     value = torch.baddbmm(w["judge_b"], reading, w["judge_w"])[..., 0]
-    return out[..., :MOVES], out[..., MOVES:], value, memory
+    return out[:-1], out[-1], value, memory
 
 
 def act(stacks, groups, place, now, owner, memory, actions, chance, value):
@@ -1001,14 +1013,9 @@ def act(stacks, groups, place, now, owner, memory, actions, chance, value):
         held = torch.zeros((len(numbers), width, memory.shape[1]), device=device)
         senses[on["who"], on["row"]] = now[at].to(device)
         held[on["who"], on["row"]] = memory[at].to(device)
-        w = stacks[g]
-        mean, leaning, judged, remembered = run_stacked(w, senses, held)
-        logs = w["logs"]
-        moves = mean + logs.exp() * torch.randn_like(mean)
-        buttons = torch.bernoulli(torch.sigmoid(leaning))
-        likely = (-0.5 * ((moves - mean) / logs.exp()) ** 2 - logs - 0.5 * math.log(2.0 * math.pi)).sum(dim=2)
-        likely = likely - torch.nn.functional.binary_cross_entropy_with_logits(leaning, buttons, reduction="none").sum(dim=2)
-        picked = torch.cat([moves, buttons], dim=2)
+        scores, leaning, judged, remembered = run_stacked(stacks[g], senses, held)
+        picked = draw(scores, leaning)
+        likely = chance_of(scores, leaning, picked)[0]
         launched.append((at, picked[on["who"], on["row"]], likely[on["who"], on["row"]], judged[on["who"], on["row"]],
                          remembered[on["who"], on["row"]]))
     for at, picked, likely, judged, remembered in launched:
@@ -1086,7 +1093,7 @@ def check_in(folder, book, players, optimisers, cfg, senses, hours, matches_file
         save_run(folder, players, optimisers, book, senses, book["decisions"], hours)
     if cfg.checkins.keep_every > 0 and update % int(cfg.checkins.keep_every) == 0:
         torch.save({"players": [player.state_dict() for player in players], "labels": book["labels"],
-                    "rating": book["rating"].copy(), "update": update, "rest": np.array(book["rest"], dtype=np.float64)},
+                    "rating": book["rating"].copy(), "update": update, "menus": book["menus"]},
                    folder / "frozen" / f"update_{update:06d}.pt")
 
 
@@ -1098,7 +1105,7 @@ def save_run(folder, players, optimisers, book, senses, decisions, hours):
         "optimisers": [optimiser.state_dict() for optimiser in optimisers],
         "rating": book["rating"].copy(), "update": book["update"], "serial": book["serial"], "round": book["round"],
         "matches": book["matches"], "decisions": decisions, "hours": hours, "senses": senses, "labels": book["labels"],
-        "rest": np.array(book["rest"], dtype=np.float64),
+        "menus": book["menus"],
     }, temp)
     os.replace(temp, folder / "state.pt")
 
@@ -1144,19 +1151,19 @@ def write_reports(folder, book, players, decisions, hours):
     rows = []
     for a, label in enumerate(book["labels"]):
         played, learned = max(1, int(since["played"][a])), max(1, int(since["learned"][a]))
+        moved = max(1, int(since["moved"][a]))
         rows.append([update, a, label, round(float(book["rating"][a]), 1), int(since["played"][a]), int(since["wins"][a]),
                      int(since["losses"][a]), int(since["draws"][a]), evolve.win_share(since["wins"][a], since["losses"][a]),
                      round(since["damage"][a] / played, 1), round(since["healing"][a] / played, 1),
                      round(since["elims"][a] / played, 2), round(since["deaths"][a] / played, 2),
                      round(since["policy_loss"][a] / learned, 5), round(since["value_loss"][a] / learned, 5),
                      round(since["entropy"][a] / learned, 4), round(since["value_fit"][a] / learned, 4),
-                     round(float(players[a]["spread"]["log"].detach().clamp(-3.0, 0.5).exp().mean()), 4),
-                     int(since["skipped"][a]), round(float(book["rest"][a, 0]), 4), round(float(book["rest"][a, 2]), 4),
+                     int(since["skipped"][a]), round(since["sidestep"][a] / moved, 4), round(since["turn"][a] / moved, 4),
                      round(since["hill"][a] / played, 4)])
     append_rows(folder / "players.csv",
                 ["update", "player", "label", "rating", "matches", "wins", "losses", "draws", "win_share", "damage_per_match",
                  "healing_per_match", "elims_per_match", "deaths_per_match", "policy_loss", "value_loss", "entropy",
-                 "value_fit", "move_spread", "updates_without_a_result", "sidestep_rest", "turn_rest",
+                 "value_fit", "updates_without_a_result", "average_sidestep", "average_turn",
                  "extra_reward_per_match"], rows)
     best, worst = int(np.argmax(book["rating"])), int(np.argmin(book["rating"]))
     print(f"update {update}: {hours:.2f} hours, {book['matches']} matches so far; since the last report {matches} matches, "
@@ -1213,6 +1220,11 @@ def main():
     if agent_count > 24:
         print(f"  ... and {agent_count - 24} more")
     print("game modes, in equal numbers: " + ", ".join(m["name"] + " on " + m["map"] for m in spec["modes"]))
+    full_turn = np.degrees(float(cfg.senses.turn_speed) * int(cfg.match.decide_every) / spec["tick_rate"])
+    turns = ", ".join(f"{step * full_turn:.3g}" for step in game["menus"][2] if step > 0)
+    print("controls, one pick from each menu at every decision: "
+          + ", ".join(f"{name} {len(menu)} options" for name, menu in zip(MENUS, game["menus"]))
+          + f"; the turns are {turns} degrees, either way, or none")
     held_gb = rollout * seats * senses * 4 / 1e9 * (2 if overlap else 1)
     print(f"play: {matches_at_once} matches side by side, shared between {workers} workers")
     print("networks on " + ", ".join(f"{device} ({len(numbers)} players)" for device, numbers in groups)
@@ -1230,7 +1242,7 @@ def main():
         "agent_count": agent_count, "lobby": lobby, "team_size": team_size, "change": float(cfg.ladder.rating_change),
         "modes": spec["modes"], "labels": labels, "team_names": spec["teams"], "folder": folder,
         "matches_table": None, "since": fresh_totals(agent_count, len(spec["modes"])), "decisions": 0,
-        "rest": np.zeros((agent_count, MOVES)),
+        "menus": [menu.tolist() for menu in game["menus"]],
     }
     hours_before = 0.0
     state_path = folder / "state.pt"
@@ -1238,14 +1250,15 @@ def main():
         state = torch.load(state_path, map_location="cpu", weights_only=False)     # each network is then copied to its own card
         if len(state["players"]) != agent_count or int(state["senses"]) != senses or list(state["labels"]) != labels:
             raise SystemExit(f"{folder} holds a run with different players or senses. Use another run.folder, or delete that one.")
+        if state.get("menus") != book["menus"]:
+            raise SystemExit(f"{folder} holds a run whose players chose from different menus (or from none: a run from "
+                             "before controls became menus). Use another run.folder, or delete that one.")
         for player, optimiser, weights, optimiser_state in zip(players, optimisers, state["players"], state["optimisers"]):
             player.load_state_dict(weights)
             optimiser.load_state_dict(optimiser_state)
         book.update(rating=np.array(state["rating"], dtype=np.float64), update=int(state["update"]), serial=int(state["serial"]),
                     round=int(state["round"]), matches=int(state["matches"]))
         book["decisions"], hours_before = int(state["decisions"]), float(state["hours"])
-        if state.get("rest") is not None:               # a save from before resting amounts has none: they start at nothing
-            book["rest"] = np.array(state["rest"], dtype=np.float64).reshape(agent_count, MOVES)
         print(f"carrying on {folder} from update {book['update']} ({book['matches']} matches played)")
     else:
         print(f"starting {folder}")
@@ -1253,7 +1266,11 @@ def main():
         (folder / "network.json").write_text(json.dumps({
             "about": "state.pt and the files in frozen/ hold one network per player, in the order of `players`. Each is "
                      "a PyTorch state dict with the layers named in `layers`.",
-            "players": labels, "senses": senses, "actions": actions, "moves": MOVES, "buttons": list(hs.BUTTONS),
+            "players": labels, "senses": senses, "actions": actions, "buttons": list(hs.BUTTONS),
+            "menus": dict(zip(MENUS, book["menus"])),
+            "choices": "a seat's choices are one row: the option picked from each menu in `menus` (counted from 0), then "
+                       "each button (1 pressed). A network gives a score to every option of every menu (the layers named "
+                       "pick_ and the menu) and a leaning toward every button (`buttons`).",
             "layers": {name: list(value.shape) for name, value in players[0].state_dict().items()},
             "roster": roster["heroes"], "teams": spec["teams"], "settings": cfg.model_dump(),
         }, indent=1, default=str), encoding="utf-8")
@@ -1281,8 +1298,7 @@ def main():
 
     # ---- memory the workers and this process both see, and the workers themselves
     shapes = {"senses": (matches_at_once, lobby, senses), "actions": (matches_at_once, lobby, actions),
-              "rewards": (matches_at_once, lobby), "done": (matches_at_once,), "owner": (matches_at_once, lobby),
-              "rest": (agent_count, MOVES)}
+              "rewards": (matches_at_once, lobby), "done": (matches_at_once,), "owner": (matches_at_once, lobby)}
     held, blocks, area = {}, {}, {}
     for name, dtype in SHARED:
         size = int(np.prod(shapes[name])) * np.dtype(dtype).itemsize
@@ -1290,10 +1306,6 @@ def main():
         blocks[name] = {"name": held[name].name, "shape": shapes[name], "dtype": np.dtype(dtype).str}
         area[name] = np.ndarray(shapes[name], dtype=dtype, buffer=held[name].buf)
         area[name][...] = 0
-    area["rest"][...] = book["rest"]
-    book["rest"] = area["rest"]                         # one copy, which the workers read
-    rest_rate = float(cfg.play.rest_rate)
-    resting = {"sum": np.zeros((agent_count, len(RESTED))), "count": np.zeros(agent_count, dtype=np.int64)}
     spawn = multiprocessing.get_context("spawn")
     conns, processes = [], []
     started = time.time()
@@ -1343,8 +1355,7 @@ def main():
                     act(stacks, groups, place, buf["senses"][t], buf["owner"][t], memory,
                         buf["actions"][t], buf["chance"][t], buf["value"][t])
                     area["actions"][...] = buf["actions"][t].numpy().reshape(matches_at_once, lobby, actions)
-                    if rest_rate > 0:
-                        note_rest(resting, area["actions"], area["owner"], buf["active"][t].numpy(), area["rest"])
+                    note_moves(book["since"], game["menus"], area["actions"], area["owner"], buf["active"][t].numpy())
                     step_began = time.time()
                     for conn in conns:
                         conn.send(("step", None))
@@ -1353,8 +1364,6 @@ def main():
                     buf["reward"][t].copy_(torch.from_numpy(area["rewards"]).reshape(seats))
                     fresh = torch.from_numpy(area["done"].astype(np.float32)).repeat_interleave(lobby)
                     buf["done"][t].copy_(fresh)
-                if rest_rate > 0:                       # the workers are waiting, so nothing reads these meanwhile
-                    settle_rest(area["rest"], resting, rest_rate)
                 # ---- how each seat's match is judged to stand now, to score the last decisions against
                 now = torch.from_numpy(area["senses"]).reshape(seats, senses).clone()
                 owner = torch.from_numpy(area["owner"]).reshape(seats).long()
@@ -1410,7 +1419,6 @@ def main():
                 process.terminate()
         if matches_file is not None:
             matches_file.close()
-        book["rest"] = np.array(book["rest"])           # a copy of its own, so the shared memory can be let go
         area.clear()
         for block in held.values():
             try:

@@ -21,7 +21,7 @@ Run it from anywhere:
 The settings file gives the game: builds, senses and draft. Each set of
 networks keeps its own size, from its own run's settings_used.yaml, so two
 runs with different network sizes can be compared as long as they sense the
-same things.
+same things and choose from the same menus (`controls`).
 
 Needs: torch, and learn.py and evolve.py beside this file.
 """
@@ -57,7 +57,7 @@ def find_checkpoint(path):
     return run, file
 
 
-def load_networks(path, senses, actions, labels):
+def load_networks(path, senses, actions, labels, menus):
     """One network per player of the settings file, from a saved run, on the processor."""
     import torch
     run, file = find_checkpoint(path)
@@ -67,20 +67,21 @@ def load_networks(path, senses, actions, labels):
     missing = [label for label in labels if label not in saved]
     if missing:
         raise SystemExit(f"{file} has no player for {', '.join(missing[:5])}: it is from a run with different players")
+    if "act.weight" in state["players"][0]:
+        raise SystemExit(f"{file} is from before controls became menus, and cannot be played by this version")
+    if [menu.tolist() for menu in learn.menus_of(used)] != [menu.tolist() for menu in menus]:
+        raise SystemExit(f"{file} is from a run whose players chose from different menus (`controls`) than the settings file gives")
     nets = []
-    rest = np.zeros((len(labels), learn.MOVES))         # each player's resting amounts; none in a save from before them
-    for k, label in enumerate(labels):
+    for label in labels:
         net = learn.make_player(senses, actions, used, torch.device("cpu"))
         weights = state["players"][saved.index(label)]
-        if state.get("rest") is not None:
-            rest[k] = np.asarray(state["rest"], dtype=np.float64)[saved.index(label)]
         if tuple(weights["read.weight"].shape)[1] != senses:
             raise SystemExit(f"{file} senses {tuple(weights['read.weight'].shape)[1]} numbers, but the settings file gives "
                              f"{senses}: the two do not sense the same things")
         net.load_state_dict(weights)
         net.eval()
         nets.append(net)
-    return nets, state.get("update"), rest
+    return nets, state.get("update")
 
 
 def worker_setup(settings_path, a, b):
@@ -92,11 +93,10 @@ def worker_setup(settings_path, a, b):
     game["cfg"] = cfg
     game["replay_builds"] = None
     spec = game["spec"]
-    loaded = [load_networks(a, spec["senses"], spec["actions"], game["labels"])]
-    loaded.append(None if b == "bots" else load_networks(b, spec["senses"], spec["actions"], game["labels"]))
+    loaded = [load_networks(a, spec["senses"], spec["actions"], game["labels"], game["menus"])]
+    loaded.append(None if b == "bots" else load_networks(b, spec["senses"], spec["actions"], game["labels"], game["menus"]))
     sides = [None if side is None else side[0] for side in loaded]
-    rests = [None if side is None else side[2] for side in loaded]
-    WORKER.update(game=game, sides=sides, rests=rests, torch=torch)
+    WORKER.update(game=game, sides=sides, torch=torch)
 
 
 def play(task):
@@ -118,10 +118,6 @@ def play(task):
             match.set_controller(seat, "bot")
     memory = [None] * len(agents)
     actions = np.zeros((len(agents), game["spec"]["actions"]), dtype=np.float32)
-    rest = np.zeros((len(agents), learn.MOVES))         # each seat's resting amounts, from the save its network came from
-    for seat, agent in enumerate(agents):
-        if nets[who[seat]] is not None:
-            rest[seat] = WORKER["rests"][who[seat]][agent]
     with torch.no_grad():
         while True:
             senses = torch.from_numpy(learn.sense_match(game, state))
@@ -134,7 +130,7 @@ def play(task):
                     memory[seat] = torch.zeros((1, player["memory"].hidden_size))
                 picked, _, _, memory[seat] = learn.choose(player, senses[seat:seat + 1], memory[seat])
                 actions[seat] = picked[0].numpy()
-            learn.apply_actions(game, state, actions, rest)
+            learn.apply_actions(game, state, actions)
             if learn.match_ended(game, state):
                 break
     result = learn.finish_match(game, state)

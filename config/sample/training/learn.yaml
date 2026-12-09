@@ -87,11 +87,20 @@ play:
   # by a random share of its round up to this much, so the first matches do
   # not all end together. Nothing from that stretch is learned from.
   stagger: 0.25
-  # A player's turning and sidestepping are measured from its own resting
-  # amount, as a hand at rest on a mouse turns nothing: the amount it has
-  # averaged lately produces no turn and no step. This is how fast that
-  # resting amount follows its average, each update. 0 = leave it where it is.
-  rest_rate: 0.25
+
+controls:
+  # Stepping, turning and looking are each a menu. At every decision a player
+  # picks one option from each: do nothing, or one of these steps, either way.
+  # A step is a share of the most that control can do, so 1 is full speed, the
+  # fastest turn (senses.turn_speed), or as far up or down as a view goes.
+  # --plan prints the turns in degrees.
+  sidestep: [1.0]                 # left, right, or neither
+  forward: [1.0]                  # forward, back, or neither
+  # Turns, per decision: about half a degree up to 34, either way, or none.
+  turn: [0.015, 0.03, 0.06, 0.1, 0.16, 0.24, 0.35, 0.5, 0.7, 1.0]
+  # With look: point these are heights to look at: about 6, 18 and 40 degrees
+  # and the limit, up or down, or level.
+  look: [0.25, 0.5, 0.75, 1.0]
 
 learning:
   rate: 0.00025                   # size of each adjustment
@@ -111,7 +120,6 @@ learning:
   # things. It says nothing about which choices; 0 turns it off.
   entropy: 0.003
   max_gradient: 1.0               # a limit on any single adjustment
-  spread: 0.6                     # how widely move amounts vary at the start (it is learned after that)
   win: 1.0                        # what a player is told when its match ends
   loss: -1.0
   draw: 0.0
