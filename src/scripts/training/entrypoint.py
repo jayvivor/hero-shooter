@@ -152,7 +152,9 @@ def copy_run(folder, where, restore=False):
     if restore:
         command += [target, str(folder)]
     else:
-        command += ["--exclude", "*.saving.*", str(folder), target]    # a save still being written is skipped
+        # a save still being written is skipped; and nothing is to be cached by the store, so that what is
+        # read back (results, replays, the run itself on a new pod) is what was last written
+        command += ["--exclude", "*.saving.*", "--cache-control", files.FRESH, str(folder), target]
     env = dict(os.environ)
     env.setdefault("AWS_DEFAULT_REGION", "auto")
     env.setdefault("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required")    # stores other than Amazon's reject the newer checksums

@@ -20,6 +20,9 @@ import time
 from pathlib import Path
 
 CONTROL = "_control"
+# Every file is written with this. A bucket that anyone can read is otherwise cached by the store for
+# up to an hour, so a pod could go on reading orders that had since been replaced.
+FRESH = "no-store"
 DESIRED = CONTROL + "/desired.json"
 STATUS = CONTROL + "/status.json"
 STATES = ("running", "stopped", "off")      # off: stop the run, then stop the pod
@@ -97,7 +100,7 @@ class Bucket:
             temp.write_text(text, encoding="utf-8")
             os.replace(temp, path)
             return
-        self.client.put_object(Bucket=self.name, Key=self.full(key), Body=text.encode("utf-8"))
+        self.client.put_object(Bucket=self.name, Key=self.full(key), Body=text.encode("utf-8"), CacheControl=FRESH)
 
     def put_bytes(self, key, raw):
         if self.local is not None:
@@ -107,7 +110,7 @@ class Bucket:
             temp.write_bytes(raw)
             os.replace(temp, path)
             return
-        self.client.put_object(Bucket=self.name, Key=self.full(key), Body=raw)
+        self.client.put_object(Bucket=self.name, Key=self.full(key), Body=raw, CacheControl=FRESH)
 
     def delete(self, key):
         """Remove a file. Nothing happens if it is not there."""
