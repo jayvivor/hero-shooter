@@ -180,7 +180,7 @@ class Settings(Strict):
     checkins: CheckinSettings = Field(default_factory=CheckinSettings)
 
 
-TIME_MAJOR = ("senses", "actions", "chance", "value", "owner", "reset", "done", "active", "gain", "target")   # held as (decision, seat)
+TIME_MAJOR = ("senses", "actions", "chance", "value", "owner", "reset", "done", "active", "reward", "gain", "target")   # held as (decision, seat)
 SHARED = [("senses", np.float32), ("actions", np.float32), ("rewards", np.float32), ("done", np.uint8), ("owner", np.int32),
           ("rest", np.float64)]
 MOVES = 4          # the choices that are amounts, not buttons: right/left, forward/back, turn, look up/down
@@ -844,9 +844,11 @@ def learn(player, optimiser, cfg, data, number):
     judge to learn).
 
     The judge learns from every decision. What the player does is adjusted
-    only from its active decisions, and only if at least one of its matches
-    ended in the stretch: with no result, the gains are the judge's own
-    noise, and steering by them would be steering by nothing.
+    only from its active decisions, and only if something happened to it in
+    the stretch: one of its matches ended, or it was paid or charged for
+    something on the way (a kill, a death, the hill). With neither, the gains
+    are the judge's own noise, and steering by them would be steering by
+    nothing.
     Returns the losses, or None if the player made no decisions.
     """
     settings = cfg.learning
@@ -856,7 +858,9 @@ def learn(player, optimiser, cfg, data, number):
         return None
     count = mine.sum().clamp(min=1)
     steering = mine & (data["active"] > 0.5)
-    steer = bool((mine & (data["done"] > 0.5)).any()) and bool(steering.any())
+    ended = bool((mine & (data["done"] > 0.5)).any())
+    paid = bool((data["reward"][mine] != 0).any())
+    steer = (ended or paid) and bool(steering.any())
     gains = data["gain"][steering] if steer else data["gain"][mine]
     centre = gains.mean()
     scale = gains.std().clamp(min=0.05) if gains.numel() > 1 else torch.ones((), device=gains.device)
@@ -1368,7 +1372,7 @@ def main():
                     gain[t] = running
             data = {"senses": buf["senses"], "actions": buf["actions"], "chance": buf["chance"], "value": buf["value"],
                     "owner": buf["owner"], "reset": buf["reset"], "done": buf["done"], "active": buf["active"],
-                    "memory": memory_at_start, "gain": gain,
+                    "reward": buf["reward"], "memory": memory_at_start, "gain": gain,
                     "target": gain + buf["value"]}
             book["since"]["playing"] += time.time() - play_began
             book["since"]["in_matches"] += in_matches
