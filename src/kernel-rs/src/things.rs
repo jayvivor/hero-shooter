@@ -161,6 +161,7 @@ fn deploy_one(world: &mut World, ctx: &Ctx, body: &DeployDef, target: Option<u32
         strike: 0.0,
         path: Vec::new(),
         quarry: None,
+        noise: 0.0,
     };
     let id = world.spawn(Kind::Thing, |e| {
         e.name = edef.name.clone();
@@ -231,7 +232,7 @@ pub fn things_system(world: &mut World) {
             let pool = e.t().absorbs_into.as_ref();
             let keep = world.ent(owner_id).is_some_and(|owner| {
                 ruleset::is_alive(owner)
-                    && ruleset::can_act(owner)
+                    && ruleset::can_act(owner, &pack.rules)
                     && crate::forms::input_of(world, owner).has(slot)
                     && !pool.is_some_and(|p| ruleset::resource(owner, p) <= 0.0)
             });
@@ -258,6 +259,17 @@ pub fn things_system(world: &mut World) {
         let Some(e) = world.ent(id) else { continue };
         if e.sensor.is_some() && step_sensor(world, id, edef, owner_id) {
             continue;
+        }
+        if let Some((sound, every)) = &edef.noise {
+            // a sound it keeps making (a decoy's footsteps): views hear it, the game does not
+            let Some(e) = world.ent_mut(id) else { continue };
+            let pos = e.pos;
+            let t = e.t_mut();
+            t.noise += dt;
+            if t.noise >= *every {
+                t.noise -= *every;
+                world.emit(Event::Noise { id, pos, sound: sound.clone() });
+            }
         }
         if let Some(tick) = &edef.on_tick {
             let Some(e) = world.ent_mut(id) else { continue };

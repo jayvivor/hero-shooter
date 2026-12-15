@@ -25,7 +25,7 @@ B = (-17.0, 0.0, 13.0)       # ten metres further along +z
 
 def scene(seed=1, bots=False):
     pack = load_build(BUILD)
-    world, _ = create_world(pack, seed=seed)
+    world, _ = create_world(pack, seed=seed, scene=True)
     world.state["match"]["phase"] = "playing"
     world.log = []
     world.listeners.append(lambda w, ev: w.log.append(ev))

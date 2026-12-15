@@ -636,6 +636,7 @@ pub fn load_build_with(build_path: &Path, options: &LoadOptions) -> Result<Pack,
     if !problems.is_empty() {
         return Err(PackError(problems));
     }
+    let any_ends_on = heroes.iter().any(|h| h.entities.iter().any(|e| e.ends_on_act || e.ends_on_hurt));
     Ok(Pack {
         root,
         build_path,
@@ -646,5 +647,6 @@ pub fn load_build_with(build_path: &Path, options: &LoadOptions) -> Result<Pack,
         rules,
         player: get_str(&build, "player").map(String::from),
         notices,
+        any_ends_on,
     })
 }

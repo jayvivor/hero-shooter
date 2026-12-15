@@ -1,0 +1,48 @@
+# SHOWCASE ruleset: the standard rules, plus one example of each rule a
+# ruleset can switch on without any code:
+#
+#   layered health    pools that take damage before health does
+#   fading pools      bonus health that drains away by itself
+#   shared pools      a pool every hero has, whatever its file says
+#   status options    a status that stops its holder, or ends when it is hurt
+#
+# Four small heroes are tuned for it (timber, nib, hush, aegis; build
+# `showcase`). They exist to show how each rule is written and to test it,
+# not to be a balanced roster. `extends: standard` means everything not
+# written here is the standard ruleset's.
+
+schema: ruleset/1
+id: showcase
+extends: standard
+
+match:
+  score_to_win: 10
+  round_time: 240
+
+resources:
+  # A resource with a `max` here is a SHARED POOL: every hero has it, so any
+  # hero can be given some. `decay` is points lost per second, starting
+  # `decay_delay` seconds after it last changed.
+  overhealth: {max: 150, start: 0, decay: 15, decay_delay: 3}
+  # Listed with no max: a hero has these only if its own file declares them.
+  shield: {}
+  armor: {}
+
+damage:
+  # LAYERED HEALTH. These pools take damage before health, in this order.
+  # Each one that holds anything pays for as much of a hit as it can; what it
+  # cannot pay for goes on to the next, and last to health.
+  #   reduce   the share of each hit it shrugs off (0.3: hits cost it 30% less)
+  #   block    points taken off each hit, never more than half the hit
+  # Healing only ever restores health. A pool refills by its own `regen` (in
+  # the hero file), or when an effect adds to it.
+  absorb:
+    - {pool: overhealth}
+    - {pool: shield}
+    - {pool: armor, block: 5}
+
+statuses:
+  #   stops                [move], [act] or both: what its holder cannot do
+  #   breaks_on_damage     true = it ends the moment its holder takes damage
+  asleep: {stops: [move, act], breaks_on_damage: true}
+  frozen: {stops: [move, act]}

@@ -1,0 +1,17 @@
+# A BUILD for the four showcase heroes, two against two. It exists to show and test the rules the showcase ruleset
+# switches on (layered health, bonus health, sleep, stealth, team-ups,
+# riding), not as a game to balance.
+# See builds/default.yaml for what each key means.
+
+schema: build/1
+name: Showcase (new rules)
+ruleset: showcase
+map: arena
+
+teams:
+  blue: [timber, nib]
+  red: [hush, aegis]
+
+player: nib
+
+tweaks: {}

@@ -5,9 +5,11 @@
 //! and what each player pressed on which tick. This module reads the
 //! prototype's `.rep` files (see `heroshooter/replay.py` for the layout),
 //! feeds a world the recorded input and compares the checksums the recorder
-//! took every few seconds. Recording is still done by the Python server.
+//! took every few seconds. It also writes them: the bytes of a replay file
+//! are put together here and nowhere else. (What goes in the header, and
+//! when a round is worth keeping, is decided by whoever records it.)
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,6 +53,60 @@ pub struct Replay {
     pub input_changes: usize,
     /// Buttons the file has pressed that this kernel does not have; those presses are left out.
     pub unknown_buttons: Vec<String>,
+    /// What each bit of a record's buttons meant in the file.
+    pub buttons: Vec<String>,
+    header: String,
+    /// The file's size in bytes.
+    pub size: usize,
+}
+
+/// One player's input records as a replay file stores them (the layout of versions 4 and 5):
+/// a count, then one column per field. `rows` need not be in order.
+pub fn encode_inputs(rows: &[(u64, Packed)]) -> Vec<u8> {
+    let mut rows: Vec<(u64, Packed)> = rows.to_vec();
+    rows.sort_by_key(|r| r.0);
+    let n = rows.len();
+    let mut out = Vec::with_capacity(4 + n * 12);
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    let mut last = 0u64;
+    for (tick, _) in &rows {
+        out.extend_from_slice(&((tick - last) as u32).to_le_bytes());
+        last = *tick;
+    }
+    out.extend(rows.iter().map(|(_, p)| p.0 as u8));
+    out.extend(rows.iter().map(|(_, p)| p.1 as u8));
+    for (_, p) in &rows {
+        out.extend_from_slice(&p.4.to_le_bytes());
+    }
+    for column in [2usize, 3] {
+        let mut last = 0i32;
+        for (_, p) in &rows {
+            let v = if column == 2 { p.2 } else { p.3 };
+            out.extend_from_slice(&((v - last) as u16).to_le_bytes());
+            last = v;
+        }
+    }
+    out
+}
+
+/// Write a replay file: the header (one line of JSON, which must list `players` in the
+/// order of `streams`) and each player's input records.
+pub fn write_file(path: &Path, header: &str, streams: &[Vec<(u64, Packed)>]) -> Result<(), String> {
+    if header.contains('\n') {
+        return Err("a replay's header is one line".to_string());
+    }
+    let mut body = header.as_bytes().to_vec();
+    body.push(b'\n');
+    for rows in streams {
+        body.extend(encode_inputs(rows));
+    }
+    let mut packed = flate2::write::ZlibEncoder::new(MAGIC.to_vec(), flate2::Compression::best());
+    packed.write_all(&body).map_err(|e| format!("cannot pack the replay: {e}"))?;
+    let bytes = packed.finish().map_err(|e| format!("cannot pack the replay: {e}"))?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Give a hero the input a packed record stands for.
@@ -228,7 +284,21 @@ impl Replay {
             last: h["final"].as_u64().map(|v| v as u32),
             input_changes,
             unknown_buttons,
+            buttons: names,
+            header: String::from_utf8_lossy(&body[..split]).into_owned(),
+            size: raw.len(),
         })
+    }
+
+    /// The header exactly as the file has it (one line of JSON).
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    /// Every input record: player (hero id or seat) -> tick -> input, with the buttons
+    /// already in this kernel's bit order.
+    pub fn inputs(&self) -> &HashMap<String, HashMap<u64, Packed>> {
+        &self.inputs
     }
 
     /// Before a tick is played: hand heroes to players or bots as recorded,

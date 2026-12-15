@@ -96,6 +96,46 @@ heroes, each with the names of its `forms`, and the `hero` column of
 `observe()` does not change. `match.hero(i)` gives the `form` it is in and the
 `abilities` it has right now.
 
+## The Kernel API: a whole match as data, and scenes
+
+The game server and the tools read a match through these (by entity id, not
+by hero index), usually through `heroshooter/compat.py`, which wraps them in
+the old Python kernel's `world` object.
+
+| Reading | |
+| --- | --- |
+| `entity(id)`, `entities(solids=False)` | an entity, whole: every field, its gameplay state under `"state"` |
+| `match_state()` | phase, clock, scores, respawns, the game mode's own state |
+| `raw_events()` | what happened since the last call: name, tick, fields (the match must be made with `events=True`) |
+| `hidden_from(team)` | heroes a team cannot see (veils) |
+| `los(a, b)`, `raycast(origin, direction)` | is there a clear line between two points; distance to the first wall |
+| `path(start, goal)`, `clear_line(a, b)`, `walkable(x, z)` | the walking route between two ground points, and whether a hero can walk or stand there |
+| `mode_goal(id)` | where the game mode would send a hero (a flag, a spot on the hill) |
+| `checksum()` | the number a replay stores to check a match is going the same way |
+
+| Playing (always allowed) | |
+| --- | --- |
+| `advance()` | one tick, whether or not the round is over |
+| `patch(id, ["input", "yaw"], 0.5)`, `patch(id, ["controller"], "human")` | what a hero is asked to do, and who asks |
+| `take_control(id, who)`, `apply_packed(id, record)`, `choose_for(id, slot, ability)` | as a replay does them |
+
+| Scene tools (only on a scene) | |
+| --- | --- |
+| `patch(id, path, value)` | set anything else: `["pos"]`, `["state", "res", "health", "value"]`, `["state", "statuses", "burning"]`, ... |
+| `patch_match(path, value)` | `["phase"]`, `["scores", team]`, `["hill", "meter", team]`, ... |
+| `apply_effects(source, target, effects)` | effects written as a hero file writes them, as YAML or JSON text |
+| `deploy(owner, spec)` | one of a hero's deployables; `spec` is a `deploy` step's body as text |
+| `defeat(target, by)`, `end_round(winner)`, `tick_mode(dt)`, `check_round_end()`, `settle()` | |
+
+A scene is a match made with `Match(pack, scene=True)`. On any other match
+the scene tools raise `RuntimeError`: a match that can be recorded can only be
+played. `match.export_scene()` works on any match at any tick, and
+`Match(pack, scene=that)` carries on from it as a scene.
+
+`replay_read(path)` and `replay_write(path, header, players, inputs)` read and
+write replay files (every version is read). `hs.KERNEL` is a hash of the
+kernel's source, which is part of a replay's fingerprint.
+
 ## Running matches side by side
 
 `step`, `run` and `hs.play` let other Python threads run while they work, so

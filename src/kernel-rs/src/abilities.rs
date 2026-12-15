@@ -112,7 +112,7 @@ pub fn abilities_system(world: &mut World) {
         let buttons = input_of(world, &world.entities[&id]).buttons;
         let (prev, can_act, has_seq, def) = {
             let e = world.ent_mut(id).unwrap();
-            let can_act = ruleset::can_act(e);
+            let can_act = ruleset::can_act(e, &pack.rules);
             let h = e.h_mut();
             for a in h.ab.iter_mut() {
                 if a.cd > 0.0 {
@@ -645,6 +645,7 @@ fn do_cone(world: &mut World, ctx: &Ctx, body: &ConeDef) {
     let hid = hero.id;
     let origin = hero.eye();
     let hero_pos = hero.pos;
+    let team = hero.team;
     let reach = body.range;
     let d = vecm::forward(hero.yaw, hero.pitch);
     let inside = radians(body.angle).cos();
@@ -669,6 +670,15 @@ fn do_cone(world: &mut World, ctx: &Ctx, body: &ConeDef) {
         let hit = Hit { target: tid, shape: None, tags: Vec::new(), point, distance };
         apply_effects(world, ctx, pick_on_hit(&body.hits, rel), Some(tid), Some(hit), falloff(&body.falloff, distance) * ctx.scale, Some(hero_pos), true);
     }
+    world.emit(Event::Cone {
+        hero: hid,
+        team,
+        start: origin,
+        end: vecm::add(origin, vecm::scale(d, reach)),
+        angle: body.angle,
+        helpful: is_helpful(body.hits.all()),
+        ability: ctx.ability.clone(),
+    });
 }
 
 // ------------------------------------------------------------------ scripts

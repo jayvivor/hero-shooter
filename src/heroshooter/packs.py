@@ -552,9 +552,39 @@ def check_all_heroes(pack_root, ruleset_id="standard"):
 
 # ---------------------------------------------------------- building a world
 
-def create_world(pack, seed=0, player=None):
+def kernel_name():
+    """Which kernel plays matches: "rust" (the real one), or "python" (the
+    prototype it was ported from, kept for reference) when the environment
+    variable HEROSHOOTER_KERNEL says so."""
+    import os
+    name = os.environ.get("HEROSHOOTER_KERNEL", "rust").strip().lower()
+    if name not in ("rust", "python"):
+        raise PackError(f"HEROSHOOTER_KERNEL is {name!r}; it can be \"rust\" or \"python\"")
+    return name
+
+
+def create_world(pack, seed=0, player=None, scene=False):
     """Make a world from a pack. `player` is the hero id the human controls;
-    every other hero is a bot. Returns (world, player hero entity or None)."""
+    every other hero is a bot. Returns (world, player hero entity or None).
+
+    The match is played by the Rust kernel; the world returned is the
+    compatibility layer over it (see compat.py), which looks like the
+    prototype's world.
+
+    scene: a match can only be played (inputs, who controls whom) unless it
+    is a scene, which can also be changed by hand: heroes moved, health set,
+    the round ended. Pass True, or a moment from `world.export_scene()` to
+    carry on from there. A scene cannot be recorded as a replay.
+    """
+    if kernel_name() == "rust":
+        from . import compat
+        return compat.create(pack, seed=seed, player=player, scene=scene)
+    return create_prototype_world(pack, seed=seed, player=player)
+
+
+def create_prototype_world(pack, seed=0, player=None):
+    """The same match in the Python prototype kernel. Nothing uses this by
+    default; it is here to compare the Rust kernel against (tools/parity.py)."""
     from . import stdlib
     from .stdlib import abilities, bots, forms
 

@@ -1,23 +1,26 @@
 # Hero shooter framework: prototype
 
 A playable prototype of the framework: heroes defined in YAML, three game modes,
-maps, bots, a Python kernel and a Godot view. It exists to settle the
-contracts before the kernel is ported to Rust.
+maps, bots, a kernel and a Godot view.
 
 It runs as two programs on your machine, the way the design says a game
 always should:
 
-- **The kernel** (Python) runs the game: rules, physics, bots. It is a local
-  server.
+- **The kernel** runs the game: rules, physics, bots. It is written in Rust
+  (`kernel-rs`); the game server around it is Python and is a local server.
+  The Python kernel this began with is still in `heroshooter/kernel` and
+  `heroshooter/stdlib`, unused (see "Which kernel plays" below).
 - **The view** (Godot) connects to it, draws what it reports, plays sound and
   sends back your keys and mouse. It holds no game rules.
 
 ## Run it
 
-You need Python 3.9 or newer and Godot 4.7 or newer (free, from
-godotengine.org; it is one program, with nothing to install).
+You need Python 3.10 or newer, Rust (free, from rustup.rs; it builds the
+kernel) and Godot 4.7 or newer (free, from godotengine.org; it is one program,
+with nothing to install). From the project folder:
 
     pip install pyyaml
+    pip install ./src/kernel-rs/python      # builds the Rust kernel; run again after changing it
 
 Then either of these:
 
@@ -357,6 +360,99 @@ The looks are made by Godot's particle system; there are no effect art files.
 
 Extra props are from the KayKit Dungeon and Halloween packs (CC0).
 
+## Which kernel plays
+
+Every match is played by the Rust kernel, through its Python module
+`hskernel`. The server, the pygame view, the replay tools and the tests were
+written against the Python prototype's `world` object, so `heroshooter/compat.py`
+gives them one that looks the same and passes everything to Rust.
+
+Two things follow:
+
+- **A match can be played, not edited.** Anyone may set what a hero presses
+  (`hero.input`), who controls it (`hero.controller`) and which option a slot
+  uses. Anything else (moving a hero, setting health, ending the round) is
+  refused, unless the match is a **scene**: `create_world(pack, scene=True)`,
+  `Session(..., scene=True)` or `Server(..., scene=True)`. A scene cannot be
+  recorded. The tests that set up scenes by hand use one.
+- **Any moment can become a scene.** `world.export_scene()` works on any match
+  at any tick, a replay being played back included, and
+  `create_world(pack, scene=that)` carries on from it. That is how a replay is
+  replayed with something changed. (A scene lives in memory; it is not saved
+  to a file yet.)
+
+The old Python kernel (`heroshooter/kernel`, `heroshooter/stdlib`) is dead
+code: it is still in the repo, but new rules go into the Rust kernel only and
+nothing tests it. `HEROSHOOTER_KERNEL=python` still runs it for the older
+builds. The server reads a few plain helpers from `stdlib` (which shape a
+swing has, which abilities a form uses); those are kept working.
+
+## Bots
+
+Heroes nobody plays are played by the bot library, `heroshooter/bots`. It is
+separate from the kernel: it reads the match and sends inputs exactly as a
+player's view does, and the kernel cannot tell the difference. That is why a
+replay now holds every hero's input (and is larger: about 80 KB a minute for
+twelve heroes), with a `people` line in its header saying which were people.
+
+Each bot is a state machine. It is always in one bottom-level state (Chip,
+Anchor, Scurry ...) and stays there until a condition pushes it out. States
+form a tree; at each level the first listed state whose condition holds
+wins and the last is the default. A hero's tree is built in layers, each
+refining the one before: generic, role, sub-role, hero, quirk. Bots do not
+re-read their tree every tick: they are woken by events that concern them,
+by thresholds they subscribed to (health passing "low", the clock passing
+"time is low"), and by a pulse twice a second for where everyone stands.
+
+    bots/playbook.py   the states, and what each role and sub-role does with them. Edit this
+    bots/brain.py      one bot: everything a condition can ask, and the machine
+    bots/hands.py      carrying a state out for any kit: aim, walk, press
+    bots/kit.py        reading a hero file: what each ability is for, and a guess at its sub-role
+    bots/sense.py      what bots see: teams, the map, the named places (front line, flank ...)
+    bots/manager.py    runs every bot in a match
+
+    python -m heroshooter sim --states          a bot round, and how long each sub-role spent in each state
+    python -m heroshooter sim --bots kernel     the same round with the kernel's simple built-in bots
+    python -m heroshooter godot --bots kernel   likewise for a game you play
+
+Bots also take chances. Each adds up the signs that a play is on (an enemy
+out of position, their healers busy with each other, a barrier down: the
+`CUES` table in `playbook.py`), and when they reach its nerve it commits
+before the team is ahead, in the Gamble state, and nearby teammates push to
+back it. `sim --states` prints how many chances were taken and on which cues.
+
+To change how bots play, edit `playbook.py`: every state is a few lines
+saying when a bot is in it and what it wants there. `SUBROLE_OF` in the same
+file overrides the guessed sub-role for a hero. The design, with a flowchart
+per level, role and sub-role, is in the architecture document.
+
+The kernel's own bot is still there (`--bots kernel`). Scenes and builds
+with the same hero on both teams use it. The pygame debug view uses it too.
+
+## Rules a ruleset can switch on
+
+These need no code: a ruleset file turns them on and hero files use them.
+The `showcase` ruleset and build (four small heroes) have one worked example
+of each, with comments; `tests/rules_test.py` has a scene for each.
+
+    python -m heroshooter godot --build ../config/builds/showcase.yaml
+
+- **Layered health.** `damage.absorb` lists pools that take damage before
+  health, in order, each with an optional `reduce` (a share off every hit) or
+  `block` (points off every hit): armour, shields, bonus health.
+- **Fading and shared pools.** A ruleset resource with `decay` drains by
+  itself; one with a `max` is given to every hero, so anyone can be handed
+  bonus health.
+- **Status options.** `stops: [move, act]` and `breaks_on_damage: true` make
+  sleep and freeze without touching the kernel.
+- **Stealth.** A deployable with `veil`, attached to its owner, is a cloak.
+  `reveal_within`, `ends_on` and `visible_to` say when it fails, when it ends
+  and who is told it exists.
+- **Team-ups.** The conditions `ally_on_team` and `ally_near` let an ability
+  or passive depend on who else is on the team.
+- **Riding.** `kit: {ride: ...}` puts a hero on an ally's shoulders;
+  `riding` and `carrying` are conditions.
+
 ## Replays
 
 Every round you play in the Godot view is saved to the `data/replays` folder when
@@ -462,9 +558,12 @@ makes, and describing deployables as simple shapes to draw.
 
 ## How the code is laid out
 
-    heroshooter/kernel/     entities, shapes, physics, events, tick loop, snapshot
+    kernel-rs/              the kernel, in Rust; kernel-rs/python is its Python module, hskernel
+    heroshooter/compat.py   the Rust kernel behind the prototype's world object
+    heroshooter/kernel/     the Python prototype kernel (unused, kept for reference)
     heroshooter/contracts.py   the pinned effect envelope and its six-step path
-    heroshooter/stdlib/     abilities, default walker, base ruleset, bots (all forkable)
+    heroshooter/stdlib/     the prototype's abilities, walker, ruleset, bots (unused, kept;
+                            the server still reads a few plain helpers from it)
     heroshooter/net/        the local game server a view connects to
     heroshooter/view/       the pygame debug view, and sound and model preparation
     godot/                  the Godot view: project.godot, main.tscn, scripts/, shaders/
@@ -486,7 +585,11 @@ mid-round (there is a test for it).
     python tests/smoke_test.py        one small scripted scene per mechanic
     python tests/server_test.py       the game server, used the way a view uses it
     python tests/multiplayer_test.py  a lobby, three players, joining and leaving mid-round
+    python tests/reference_test.py    the kernel still plays sixteen recorded matches bit for bit
     python tests/modes_test.py        the rules of Capture the Flag and King of the Hill
+    python tests/rules_test.py        layered health, sleep and freeze, stealth, team-ups, riding
+    python tests/bots_test.py         the bot state machine, hero files read, bot matches in every mode
+    python tests/kernel_api_test.py   a match can be played but not changed; scenes; a scene from a replay
     python tests/seat_replay_test.py  seat replays: seats, own teams, the same hero on both sides
     python tests/replay_versions_test.py  files written by versions 1, 2 and 3 still read as they were written
     python tests/dnd_test.py          one scene per mechanic of the dnd heroes, a recorded match, and every view message

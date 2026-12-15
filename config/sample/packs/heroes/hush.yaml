@@ -1,0 +1,115 @@
+# Hush: a showcase damage hero. Shows SLEEP (a status that stops its holder
+# and ends when it is hurt) and STEALTH (a veil the hero wears).
+schema: hero/1
+id: hush
+name: Hush
+role: dps
+tags: [showcase]
+
+tuned_for:
+  ruleset: showcase
+  health_range: [150, 800]
+
+resources:
+  health: {max: 200}
+  ammo: {max: 10}
+  ult_charge: {max: 1600, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 70
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: hush.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  quiet_shot:
+    name: Quiet Shot
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.5
+    do:
+      - ray:
+          range: 50
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [bullet]}
+
+  # SLEEP. `asleep` is a status of the showcase ruleset: its holder cannot
+  # move or act, and it ends the moment its holder takes any damage.
+  lullaby:
+    name: Lullaby
+    slot: ability_1
+    trigger: press
+    cooldown: 12
+    do:
+      - ray:
+          range: 30
+          radius: 0.3
+          affects: [enemies]
+          on_hit:
+            - status: {status: asleep, duration: 4}
+
+  # STEALTH. The cloak is a veil attached to Hush: whoever is inside it
+  # (Hush) is not shown to the other team.
+  cloak:
+    name: Cloak
+    slot: ability_2
+    trigger: press
+    cooldown: 10
+    do:
+      - deploy: {entity: cloak, at: self}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.2
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +10}
+
+  nightfall:
+    name: Nightfall
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1600}
+    do:
+      - burst:
+          radius: 9
+          at: self
+          affects: [enemies]
+          on_hit:
+            - status: {status: asleep, duration: 3}
+
+entities:
+  cloak:
+    motion: static
+    attached_to: owner
+    lifetime: 8
+    limit: 1
+    sensor: {shape: sphere, radius: 0.8}
+    #   veil: true                    hides whoever is inside from the other team
+    #   veil: {reveal_within: N}      the same, but it fails against an enemy within N metres
+    veil: {reveal_within: 4}
+    #   ends_on    it ends early when its owner uses an ability (owner_acts),
+    #              when its owner takes damage (owner_hurt), or either
+    ends_on: [owner_acts, owner_hurt]
+    #   visible_to   the sides whose views are told about the entity itself.
+    #                Without it the other team would see the cloak, if not Hush
+    visible_to: [allies]

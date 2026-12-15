@@ -32,6 +32,7 @@ KEYS = {
     "form", "self_has", "self_lacks", "target_has", "target_lacks", "self_health_below", "self_health_full",
     "target_health_below", "cooldowns_ready", "resource_at_least", "airborne", "looking_down", "turning",
     "target_moving", "target_sees_me", "has_mark", "los_to_mark", "target_is_mark",
+    "ally_on_team", "ally_near", "riding", "carrying",
 }
 LOOK_DOWN = -0.7        # radians of pitch that count as looking down
 TURN_RATE = 5.0         # radians per second that count as turning
@@ -108,6 +109,18 @@ def holds(world, hero, target, when):
         elif key == "target_is_mark":
             m = target.state.get("statuses", {}).get("marked") if target is not None else None
             ok = (m is not None and m["source"] == hero.id) == bool(want)
+        elif key == "ally_on_team":
+            allies = {h.state["base_def"] for h in world.heroes() if h.id != hero.id and h.team == hero.team}
+            ok = all(name in allies for name in (want if isinstance(want, list) else [want]))
+        elif key == "ally_near":
+            who, reach = (want.get("hero"), want["range"]) if isinstance(want, dict) else (None, want)
+            ok = any(h.id != hero.id and h.team == hero.team and h.state.get("alive", True)
+                     and (who is None or h.state["base_def"] == who) and vec.dist(h.pos, hero.pos) <= reach
+                     for h in world.heroes())
+        elif key == "riding":
+            ok = (hero.state.get("riding") is not None) == bool(want)
+        elif key == "carrying":
+            ok = any(h.state.get("riding") == hero.id for h in world.heroes()) == bool(want)
         else:
             ok = False
         if not ok:

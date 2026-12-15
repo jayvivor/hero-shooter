@@ -18,6 +18,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod api;
+
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -316,6 +318,7 @@ struct Snapshot {
     world: KSnapshot,
     stats: Option<Stats>,
     tick: u64,
+    heroes: usize,
 }
 
 #[pymethods]
@@ -342,9 +345,29 @@ struct Match {
     ids: Vec<u32>,
     columns: usize,
     events: bool,
+    /// A scene: a match that may be changed by hand (and so cannot be recorded).
+    scene: bool,
 }
 
 impl Match {
+    fn need_scene(&self, what: &str) -> PyResult<()> {
+        if self.scene {
+            Ok(())
+        } else {
+            Err(PyRuntimeError::new_err(format!(
+                "{what} changes a match by hand, which only a scene allows: create the match with scene=True, or continue from Match.export_scene()"
+            )))
+        }
+    }
+
+    fn hero_def_of(&self, id: u32) -> PyResult<&heroshooter::defs::HeroDef> {
+        match self.world.ent(id) {
+            Some(e) if e.hero.is_some() => Ok(&self.pack.heroes[self.pack.heroes[e.h().base_def].root]),
+            Some(_) => Err(value_error(format!("entity {id} is not a hero"))),
+            None => Err(value_error(format!("there is no entity {id}"))),
+        }
+    }
+
     fn id(&self, hero: usize) -> PyResult<u32> {
         self.ids.get(hero).copied().ok_or_else(|| PyIndexError::new_err(format!("hero {hero} does not exist; this match has heroes 0 to {}", self.ids.len() - 1)))
     }
@@ -504,6 +527,20 @@ impl Match {
                 d.set_item("helpful", *helpful)?;
                 d.set_item("ability", ability.as_deref())?;
             }
+            Event::Cone { hero, team, start, end, angle, helpful, ability } => {
+                self.put_id(&d, "hero", *hero)?;
+                d.set_item("team", self.team_name(*team))?;
+                d.set_item("start", (start[0], start[1], start[2]))?;
+                d.set_item("end", (end[0], end[1], end[2]))?;
+                d.set_item("angle", *angle)?;
+                d.set_item("helpful", *helpful)?;
+                d.set_item("ability", ability.as_deref())?;
+            }
+            Event::Noise { id, pos, sound } => {
+                d.set_item("id", *id)?;
+                d.set_item("pos", (pos[0], pos[1], pos[2]))?;
+                d.set_item("sound", &**sound)?;
+            }
             Event::Parried { hero, attacker } => {
                 self.put_id(&d, "hero", *hero)?;
                 self.put_id(&d, "attacker", *attacker)?;
@@ -516,6 +553,10 @@ impl Match {
             Event::FormChanged { hero, form } | Event::FormBroken { hero, form } => {
                 self.put_id(&d, "hero", *hero)?;
                 d.set_item("form", &**form)?;
+            }
+            Event::Mounted { hero, carrier } | Event::Dismounted { hero, carrier } => {
+                self.put_id(&d, "hero", *hero)?;
+                self.put_id(&d, "carrier", *carrier)?;
             }
             Event::LoadoutChanged { hero, slot, ability } => {
                 self.put_id(&d, "hero", *hero)?;
@@ -555,15 +596,33 @@ impl Match {
     /// players: which heroes take their input from Python instead of a bot:
     /// "all", or a list of hero numbers. Everyone else is a bot.
     /// events: keep the events of each step for `events()`.
+    /// scene: make it a scene, a match the scene tools may change by hand.
+    /// Pass True, or a moment exported from another match with
+    /// `export_scene()` to carry on from there.
     #[new]
-    #[pyo3(signature = (pack, seed=1, players=None, events=false))]
-    fn new(pack: &Pack, seed: i64, players: Option<&Bound<'_, PyAny>>, events: bool) -> PyResult<Match> {
+    #[pyo3(signature = (pack, seed=1, players=None, events=false, scene=None))]
+    fn new(pack: &Pack, seed: i64, players: Option<&Bound<'_, PyAny>>, events: bool, scene: Option<&Bound<'_, PyAny>>) -> PyResult<Match> {
         let (mut world, _) = heroshooter::create_world(pack.inner.clone(), seed, None).map_err(|e| value_error(e.to_string()))?;
         world.stats = Some(Stats::new(&world));
         world.keep_frame_events = events;
         let ids = world.hero_ids();
         let columns = columns_of(&pack.inner).len();
-        let mut m = Match { world, pack: pack.inner.clone(), ids, columns, events };
+        let mut m = Match { world, pack: pack.inner.clone(), ids, columns, events, scene: false };
+        if let Some(s) = scene {
+            if let Ok(from) = s.cast::<Snapshot>() {
+                let from = from.get();
+                if from.heroes != m.ids.len() {
+                    return Err(value_error("this scene was exported from a match with different teams"));
+                }
+                m.world.restore(&from.world);
+                m.world.stats = from.stats.clone();
+                m.world.frame_events.clear();
+                m.ids = m.world.hero_ids();
+                m.scene = true;
+            } else {
+                m.scene = s.extract::<bool>().map_err(|_| value_error("scene must be True, False or an exported scene"))?;
+            }
+        }
         if let Some(p) = players {
             let chosen: Vec<usize> = match p.extract::<String>() {
                 Ok(s) if s == "all" => (0..m.ids.len()).collect(),
@@ -888,6 +947,44 @@ impl Match {
         numpy(py, &out, "uint8", (n, n))
     }
 
+    /// True if nothing solid lies between two points.
+    fn los(&self, a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+        self.world.los([a.0, a.1, a.2], [b.0, b.1, b.2])
+    }
+
+    /// The walking route between two ground points, as (x, z) corners to head
+    /// for in turn, ending at the goal. Empty if there is no route.
+    fn path(&mut self, start: (f64, f64), goal: (f64, f64)) -> Vec<(f64, f64)> {
+        let grid = heroshooter::bots::nav(&mut self.world);
+        if grid.clear_line(start, goal) {
+            vec![goal]
+        } else {
+            grid.path(start, goal)
+        }
+    }
+
+    /// True if a hero can walk in a straight line between two ground points.
+    fn clear_line(&mut self, a: (f64, f64), b: (f64, f64)) -> bool {
+        heroshooter::bots::nav(&mut self.world).clear_line(a, b)
+    }
+
+    /// True if a hero can stand at this ground point.
+    fn walkable(&mut self, x: f64, z: f64) -> bool {
+        let grid = heroshooter::bots::nav(&mut self.world);
+        let (ix, iz) = grid.cell_of(x, z);
+        grid.free(ix, iz)
+    }
+
+    /// Where the game mode would send this hero (entity id): (x, z, how near
+    /// is near enough), or None when the mode has no objective for it.
+    fn mode_goal(&mut self, id: u32) -> PyResult<Option<(f64, f64, f64)>> {
+        if !self.world.ent(id).is_some_and(|e| e.hero.is_some()) {
+            return Err(value_error(format!("entity {id} is not a hero")));
+        }
+        let mut grid = Some(heroshooter::bots::nav(&mut self.world));
+        Ok(heroshooter::ruleset::bot_goal(&self.world, &self.world.entities[&id], &mut grid))
+    }
+
     /// Distance from a point along a direction to the first wall or floor,
     /// or None if there is nothing within max_distance. Heroes do not count.
     #[pyo3(signature = (origin, direction, max_distance=100.0))]
@@ -992,7 +1089,187 @@ impl Match {
     // ------------------------------------------------ copies of a moment
     /// A copy of this moment, to return to with `restore`.
     fn snapshot(&self) -> Snapshot {
-        Snapshot { world: self.world.snapshot(), stats: self.world.stats.clone(), tick: self.world.tick }
+        Snapshot { world: self.world.snapshot(), stats: self.world.stats.clone(), tick: self.world.tick, heroes: self.ids.len() }
+    }
+
+    // ------------------------------------------------------------ scenes
+    /// Is this match a scene (one the scene tools may change)?
+    #[getter]
+    fn is_scene(&self) -> bool {
+        self.scene
+    }
+
+    /// This moment, to start a scene from: `Match(pack, scene=match.export_scene())`.
+    /// Any match can be exported at any tick, a replay being played back included.
+    fn export_scene(&self) -> Snapshot {
+        self.snapshot()
+    }
+
+    // ------------------------------------------- the whole match as data
+    /// One entity, whole, by entity id: every field, with its gameplay
+    /// state under "state". None if there is no such entity.
+    fn entity<'py>(&self, py: Python<'py>, id: u32) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.world.ent(id).map(|e| api::entity(py, &self.world, e)).transpose()
+    }
+
+    /// Every hero and deployable, whole (see `entity`), in id order.
+    /// solids=True gives the map's solid boxes instead, which never change.
+    #[pyo3(signature = (solids=false))]
+    fn entities<'py>(&self, py: Python<'py>, solids: bool) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for e in self.world.entities.values() {
+            if (e.kind == Kind::Solid) == solids {
+                out.append(api::entity(py, &self.world, e)?)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The match itself: phase, clock, scores, respawns, and the game mode's own state.
+    fn match_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        api::match_state(py, &self.world)
+    }
+
+    /// Everything that happened since the last call, each as its name, tick and
+    /// fields, with entities by id. (`events()` is the same list as training reads it.)
+    fn raw_events<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for ev in self.world.drain_frame_events() {
+            out.append(api::event(py, &self.world, &ev)?)?;
+        }
+        Ok(out)
+    }
+
+    /// The number a replay stores to check that a match is going the same way.
+    fn checksum(&self) -> u32 {
+        heroshooter::replay::checksum(&self.world)
+    }
+
+    /// Play one tick, whether or not the round is over.
+    fn advance(&mut self) {
+        self.world.step();
+    }
+
+    /// Entity ids of heroes hidden from this team inside another team's veil.
+    fn hidden_from(&self, team: Option<&str>) -> PyResult<Vec<u32>> {
+        let t = match team {
+            Some(name) => Some(self.pack.team_index(name).ok_or_else(|| value_error(format!("there is no team {name:?}")))?),
+            None => None,
+        };
+        Ok(heroshooter::ruleset::hidden_from(&self.world, t))
+    }
+
+    // ------------------------------------------ control, by entity id
+    /// Set one value on an entity, named by its path: ("input", "yaw"),
+    /// ("controller",), ("pos",), ("state", "res", "health", "value"), ...
+    /// What a hero is asked to do and who controls it can always be set.
+    /// Everything else changes the match by hand and needs a scene.
+    fn patch(&mut self, id: u32, path: Vec<String>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        if !api::is_control(&path) {
+            self.need_scene(&format!("setting {}", path.join(".")))?;
+        }
+        api::patch(&mut self.world, id, &path, value)
+    }
+
+    /// Set one value of the match: ("phase",), ("time",), ("scores", team), ... Needs a scene.
+    fn patch_match(&mut self, path: Vec<String>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.need_scene(&format!("setting the match's {}", path.join(".")))?;
+        api::patch_match(&mut self.world, &path, value)
+    }
+
+    /// Hand a hero to a player ("human") or back to a bot, as a replay does:
+    /// a player starts with nothing pressed.
+    fn take_control(&mut self, id: u32, who: &str) -> PyResult<()> {
+        let e = self.world.ent_mut(id).filter(|e| e.hero.is_some()).ok_or_else(|| value_error(format!("entity {id} is not a hero")))?;
+        heroshooter::replay::take_control(e, who == "human" || who == "player");
+        Ok(())
+    }
+
+    /// Give a hero one record of replay input: (move x, move z, yaw, pitch, buttons).
+    fn apply_packed(&mut self, id: u32, packed: (i8, i8, i32, i32, u16)) -> PyResult<()> {
+        let e = self.world.ent_mut(id).filter(|e| e.hero.is_some()).ok_or_else(|| value_error(format!("entity {id} is not a hero")))?;
+        heroshooter::replay::apply_packed(e, packed);
+        Ok(())
+    }
+
+    /// `choose`, for a hero named by entity id.
+    fn choose_for(&mut self, id: u32, slot: &str, ability: &str) -> PyResult<bool> {
+        let slot = Slot::parse(slot).ok_or_else(|| value_error(format!("unknown slot {slot:?}")))?;
+        if !self.world.ent(id).is_some_and(|e| e.hero.is_some()) {
+            return Err(value_error(format!("entity {id} is not a hero")));
+        }
+        Ok(heroshooter::abilities::choose(&mut self.world, id, slot, ability))
+    }
+
+    // --------------------------------------------------- scene tools
+    /// Apply effects by hand, written as a hero file writes them (as YAML or
+    /// JSON text), from `source` (a hero's entity id) to `target`. Needs a scene.
+    #[pyo3(signature = (source, target, effects, ability=None))]
+    fn apply_effects(&mut self, source: u32, target: u32, effects: &str, ability: Option<&str>) -> PyResult<()> {
+        self.need_scene("applying effects")?;
+        let list = heroshooter::defs::effects_from_text(effects, self.hero_def_of(source)?).map_err(value_error)?;
+        if self.world.ent(target).is_none() {
+            return Err(value_error(format!("there is no entity {target}")));
+        }
+        let ctx = heroshooter::abilities::make_ctx(source, &heroshooter::defs::name(ability.unwrap_or("")), None);
+        heroshooter::effects::apply_effects(&mut self.world, &ctx, &list, Some(target), None, 1.0, None, false);
+        Ok(())
+    }
+
+    /// Deploy one of a hero's deployables by hand: `spec` is a `deploy` step's
+    /// body as text, e.g. '{"entity": "turret", "at": "self"}'. Returns the new
+    /// entity's id, or None if nothing was made. Needs a scene.
+    #[pyo3(signature = (owner, spec, ability=None))]
+    fn deploy(&mut self, owner: u32, spec: &str, ability: Option<&str>) -> PyResult<Option<u32>> {
+        self.need_scene("deploying")?;
+        let body = heroshooter::defs::deploy_from_text(spec, self.hero_def_of(owner)?).map_err(value_error)?;
+        let ctx = heroshooter::abilities::make_ctx(owner, &heroshooter::defs::name(ability.unwrap_or("")), None);
+        Ok(heroshooter::things::deploy(&mut self.world, &ctx, &body, None))
+    }
+
+    /// Defeat a hero by hand, as if `by` (an entity id, or 0 for nobody) had done it. Needs a scene.
+    #[pyo3(signature = (target, by=0, ability=None))]
+    fn defeat(&mut self, target: u32, by: u32, ability: Option<&str>) -> PyResult<()> {
+        self.need_scene("defeating a hero")?;
+        if !self.world.ent(target).is_some_and(|e| e.hero.is_some()) {
+            return Err(value_error(format!("entity {target} is not a hero")));
+        }
+        heroshooter::ruleset::declare_defeat(&mut self.world, target, by, ability.map(heroshooter::defs::name));
+        Ok(())
+    }
+
+    /// End the round by hand: `winner` is a team's name, or None for a draw. Needs a scene.
+    #[pyo3(signature = (winner=None))]
+    fn end_round(&mut self, winner: Option<&str>) -> PyResult<()> {
+        self.need_scene("ending the round")?;
+        let t = match winner {
+            Some(name) => Some(self.pack.team_index(name).ok_or_else(|| value_error(format!("there is no team {name:?}")))?),
+            None => None,
+        };
+        heroshooter::ruleset::end_round(&mut self.world, t);
+        Ok(())
+    }
+
+    /// Run the game mode's own rules for `dt` seconds, and nothing else. Needs a scene.
+    fn tick_mode(&mut self, dt: f64) -> PyResult<()> {
+        self.need_scene("running the game mode")?;
+        heroshooter::ruleset::tick_mode(&mut self.world, dt);
+        Ok(())
+    }
+
+    /// Ask the ruleset whether the round should end now, and end it if so. Needs a scene.
+    fn check_round_end(&mut self) -> PyResult<()> {
+        self.need_scene("checking for the end of the round")?;
+        heroshooter::ruleset::check_round_end(&mut self.world);
+        Ok(())
+    }
+
+    /// Send the events waiting in the queue to whatever listens for them (the
+    /// ruleset, passives), as the end of a tick does. Needs a scene.
+    fn settle(&mut self) -> PyResult<()> {
+        self.need_scene("settling events")?;
+        self.world.dispatch();
+        Ok(())
     }
 
     /// Go back to a snapshot taken from this match (or from a clone of it).
@@ -1004,7 +1281,7 @@ impl Match {
 
     /// A second, independent match that continues from this moment.
     fn clone(&self) -> Match {
-        Match { world: self.world.clone(), pack: self.pack.clone(), ids: self.ids.clone(), columns: self.columns, events: self.events }
+        Match { world: self.world.clone(), pack: self.pack.clone(), ids: self.ids.clone(), columns: self.columns, events: self.events, scene: self.scene }
     }
 
     /// The full state as text, every number as its exact bits (the lines
@@ -1026,8 +1303,51 @@ impl Match {
 #[pyfunction]
 #[pyo3(signature = (pack, seed=1, seconds=None))]
 fn play<'py>(py: Python<'py>, pack: &Pack, seed: i64, seconds: Option<f64>) -> PyResult<Bound<'py, PyDict>> {
-    let mut m = Match::new(pack, seed, None, false)?;
+    let mut m = Match::new(pack, seed, None, false, None)?;
     m.run(py, seconds)
+}
+
+/// Read a replay file (any version). Returns its header as JSON text and its
+/// records as data: `inputs` {player: {tick: (move x, move z, yaw, pitch,
+/// buttons)}} with the buttons already in this kernel's bit order, `buttons`
+/// (what each bit meant in the file), `unknown_buttons` (pressed in the file,
+/// unknown here, and left out) and `size` in bytes.
+#[pyfunction]
+fn replay_read<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyDict>> {
+    let r = heroshooter::replay::Replay::read(&path).map_err(value_error)?;
+    let d = PyDict::new(py);
+    d.set_item("header", r.header())?;
+    let inputs = PyDict::new(py);
+    for (player, stream) in r.inputs() {
+        let rows = PyDict::new(py);
+        let mut ticks: Vec<&u64> = stream.keys().collect();
+        ticks.sort();
+        for tick in ticks {
+            rows.set_item(*tick, stream[tick])?;
+        }
+        inputs.set_item(player, rows)?;
+    }
+    d.set_item("inputs", inputs)?;
+    d.set_item("buttons", r.buttons.clone())?;
+    d.set_item("unknown_buttons", r.unknown_buttons.clone())?;
+    d.set_item("size", r.size)?;
+    Ok(d)
+}
+
+/// Write a replay file. `header` is its header as one line of JSON, which
+/// must list `players`; `inputs` is {player: {tick: (move x, move z, yaw,
+/// pitch, buttons)}}. The records are written in the order of `players`.
+#[pyfunction]
+fn replay_write(path: PathBuf, header: &str, players: Vec<String>, inputs: &Bound<'_, PyDict>) -> PyResult<()> {
+    let mut streams = Vec::new();
+    for p in &players {
+        let rows: Vec<(u64, heroshooter::replay::Packed)> = match inputs.get_item(p)? {
+            Some(rows) => rows.cast::<PyDict>().map_err(|_| value_error(format!("inputs[{p:?}] must be a mapping of tick to input")))?.extract::<std::collections::HashMap<u64, heroshooter::replay::Packed>>()?.into_iter().collect(),
+            None => Vec::new(),
+        };
+        streams.push(rows);
+    }
+    heroshooter::replay::write_file(&path, header, &streams).map_err(value_error)
 }
 
 /// The mask for a list of button names, for `Match.set_inputs`.
@@ -1044,6 +1364,10 @@ fn hskernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load, m)?)?;
     m.add_function(wrap_pyfunction!(play, m)?)?;
     m.add_function(wrap_pyfunction!(button_mask, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_read, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_write, m)?)?;
+    // changes whenever the kernel's source does: part of a replay's fingerprint
+    m.add("KERNEL", heroshooter::SOURCE)?;
     m.add("BUTTONS", BUTTONS.iter().map(|s| s.text()).collect::<Vec<_>>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

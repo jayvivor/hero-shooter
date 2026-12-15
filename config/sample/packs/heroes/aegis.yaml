@@ -1,0 +1,114 @@
+# Aegis: a showcase healer. Shows a recharging SHIELD (a pool in front of
+# health that refills by itself after a pause) and FREEZE (a status that
+# stops its holder and does NOT end when it is hurt).
+schema: hero/1
+id: aegis
+name: Aegis
+role: healer
+tags: [showcase]
+
+tuned_for:
+  ruleset: showcase
+  health_range: [150, 800]
+
+resources:
+  health: {max: 150}
+  # The showcase ruleset puts `shield` in front of health. `regen` and
+  # `regen_delay` are ordinary pool settings: 25 a second, starting three
+  # seconds after the shield last took a hit.
+  shield: {max: 100, regen: 25, regen_delay: 3}
+  ammo: {max: 20}
+  ult_charge: {max: 1700, start: 0}
+
+body:
+  shape: capsule
+  height: 1.8
+  radius: 0.4
+  eye_height: 1.65
+  mass: 70
+
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.38, at: [0, 0.75, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.65, 0], tags: [critical]}
+
+movement:
+  walk_speed: 5.5
+  jump_height: 1.1
+  air_control: 0.3
+
+model:
+  file: aegis.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  # Hurts enemies and heals allies. Healing restores health only: it never
+  # refills a shield, armour or bonus health.
+  mending_beam:
+    name: Mending Beam
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.25
+    do:
+      - ray:
+          range: 30
+          radius: 0.4
+          affects: [allies, enemies]
+          on_hit_ally:
+            - resource: {resource: health, delta: +18}
+          on_hit_enemy:
+            - damage: {amount: 15, tags: [beam]}
+
+  # FREEZE: like sleep, but being hurt does not end it.
+  cold_snap:
+    name: Cold Snap
+    slot: ability_1
+    trigger: press
+    cooldown: 14
+    do:
+      - ray:
+          range: 20
+          radius: 0.4
+          affects: [enemies]
+          on_hit:
+            - status: {status: frozen, duration: 1.5}
+
+  # Tops up one ally's bonus health.
+  ward:
+    name: Ward
+    slot: ability_2
+    trigger: press
+    cooldown: 9
+    do:
+      - ray:
+          range: 30
+          radius: 0.5
+          affects: [allies]
+          on_hit:
+            - resource: {resource: overhealth, delta: +100}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.2
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +20}
+
+  sanctuary:
+    name: Sanctuary
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1700}
+    do:
+      - burst:
+          radius: 10
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - resource: {resource: health, delta: +150}
+            - resource: {resource: overhealth, delta: +100}
+
+entities: {}

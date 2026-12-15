@@ -161,6 +161,14 @@ fn names(v: Option<&Value>) -> Vec<Name> {
     }
 }
 
+/// One word or a list of words.
+fn words(v: Option<&Value>) -> Vec<Name> {
+    match v {
+        Some(Value::String(s)) => vec![name(s)],
+        other => names(other),
+    }
+}
+
 // -------------------------------------------------------------------- sides
 
 pub const ENEMIES: u8 = 1;
@@ -307,6 +315,14 @@ pub enum Cond {
     HasMark(bool),
     LosToMark(bool),
     TargetIsMark(bool),
+    /// Every hero named is on this hero's team (as another hero, alive or not).
+    AllyOnTeam(Vec<Name>),
+    /// A living ally (that hero, if one is named) is within `range` metres.
+    AllyNear { hero: Option<Name>, range: f64 },
+    /// This hero is riding another.
+    Riding(bool),
+    /// Another hero is riding this one.
+    Carrying(bool),
 }
 
 pub fn parse_when(v: Option<&Value>, where_: &str) -> Result<Vec<Cond>, String> {
@@ -339,6 +355,25 @@ pub fn parse_when(v: Option<&Value>, where_: &str) -> Result<Vec<Cond>, String> 
             "has_mark" => Cond::HasMark(flag),
             "los_to_mark" => Cond::LosToMark(flag),
             "target_is_mark" => Cond::TargetIsMark(flag),
+            "ally_on_team" => {
+                let list = match want {
+                    Value::Sequence(_) => names(Some(want)),
+                    _ => vec![text()?],
+                };
+                if list.is_empty() {
+                    return Err(format!("{where_}: ally_on_team needs a hero id, or a list of them"));
+                }
+                Cond::AllyOnTeam(list)
+            }
+            "ally_near" => match want {
+                Value::Mapping(_) => Cond::AllyNear {
+                    hero: get_str(want, "hero").map(name),
+                    range: get_num(want, "range").ok_or(format!("{where_}: ally_near needs a range"))?,
+                },
+                _ => Cond::AllyNear { hero: None, range: number()? },
+            },
+            "riding" => Cond::Riding(flag),
+            "carrying" => Cond::Carrying(flag),
             other => return Err(format!("{where_}: unknown condition {other:?}")),
         });
     }
@@ -453,6 +488,10 @@ pub enum KitDef {
     Cycle(Vec<Name>),
     Cooldown { ability: Name, set: f64, start: bool },
     Possess { form: Name, duration: Option<f64> },
+    /// Whoever applies it climbs onto the target (an ally) and is carried.
+    Ride { offset: V3, hold: Vec<(Name, f64)>, duration: Option<f64> },
+    /// The target gets off whoever it is riding.
+    Dismount,
     Unknown,
 }
 
@@ -564,6 +603,14 @@ impl EffectDef {
                     }
                 } else if has(body, "possess") {
                     KitDef::Possess { form: name(&scalar_name(get(body, "possess"))), duration: get_num(body, "duration") }
+                } else if let Some(r) = get(body, "ride").filter(|r| truthy(Some(r))) {
+                    KitDef::Ride {
+                        offset: get_vec3(r, "offset").unwrap_or([0.0, 1.6, 0.0]),
+                        hold: entries(get(r, "hold")).into_iter().map(|(k, x)| (name(&k), num(x).unwrap_or(1.0))).collect(),
+                        duration: get_num(body, "duration"),
+                    }
+                } else if truthy(get(body, "dismount")) {
+                    KitDef::Dismount
                 } else {
                     KitDef::Unknown
                 };
@@ -594,6 +641,22 @@ impl EffectDef {
             Some(_) => Err(format!("{where_}: effects must be a list")),
         }
     }
+}
+
+/// An effect list written as text (YAML or JSON), as a hero file would write it under
+/// `effects:`. For effects applied by hand to a scene. `hero` says whose deployables
+/// a `deploy` effect may name.
+pub fn effects_from_text(text: &str, hero: &HeroDef) -> Result<Vec<EffectDef>, String> {
+    let v: Value = serde_yaml::from_str(text).map_err(|e| format!("effects: {e}"))?;
+    let names: Vec<String> = hero.entities.iter().map(|e| e.name.to_string()).collect();
+    EffectDef::parse_list(Some(&v), &names, "effects")
+}
+
+/// A `deploy` step's body written as text (YAML or JSON), for a scene.
+pub fn deploy_from_text(text: &str, hero: &HeroDef) -> Result<DeployDef, String> {
+    let v: Value = serde_yaml::from_str(text).map_err(|e| format!("deploy: {e}"))?;
+    let names: Vec<String> = hero.entities.iter().map(|e| e.name.to_string()).collect();
+    DeployDef::parse(&v, &names, "deploy")
 }
 
 impl DeployDef {
@@ -1009,6 +1072,15 @@ pub struct EntityDef {
     pub parry_window: Option<f64>,
     /// Hides whoever is inside its sensor from the other team.
     pub veil: bool,
+    /// A veil fails against an enemy this close to the hero it hides (metres).
+    pub veil_reveal: Option<f64>,
+    /// It ends when its owner uses an ability, and when its owner is damaged.
+    pub ends_on_act: bool,
+    pub ends_on_hurt: bool,
+    /// Which sides are told about it at all (a view draws nothing for the rest). None: everyone.
+    pub visible_to: Option<u8>,
+    /// A sound it keeps making, and how often (seconds).
+    pub noise: Option<(Name, f64)>,
 }
 
 impl EntityDef {
@@ -1109,6 +1181,11 @@ impl EntityDef {
             behaviour,
             parry_window: get_num(v, "parry_window").filter(|w| *w != 0.0),
             veil: truthy(get(v, "veil")),
+            veil_reveal: get(v, "veil").and_then(|x| get_num(x, "reveal_within")),
+            ends_on_act: words(get(v, "ends_on")).iter().any(|n| &**n == "owner_acts"),
+            ends_on_hurt: words(get(v, "ends_on")).iter().any(|n| &**n == "owner_hurt"),
+            visible_to: sides(get(v, "visible_to")),
+            noise: get(v, "noise").and_then(|n| Some((name(get_str(n, "sound")?), get_num(n, "every")?))),
         })
     }
 }
@@ -1384,6 +1461,11 @@ impl HeroDef {
 
 #[derive(Clone, Debug, Default)]
 pub struct ResRule {
+    /// Every hero has this pool, with this maximum, whether or not its file lists it.
+    pub max: Option<f64>,
+    /// Points lost per second, once `decay_delay` seconds have passed since it last changed.
+    pub decay: f64,
+    pub decay_delay: f64,
     pub start: Option<Start>,
     pub keep_on_respawn: bool,
     pub passive_gain: f64,
@@ -1395,6 +1477,21 @@ pub struct ResRule {
 pub struct StatusRule {
     pub default_strength: Option<f64>,
     pub tick: Option<f64>,
+    /// It ends the moment its holder takes damage (sleep).
+    pub breaks_on_damage: bool,
+    /// Its holder cannot move, cannot act (`stops: [move, act]`).
+    pub stops_move: bool,
+    pub stops_act: bool,
+}
+
+/// A pool that takes damage before health does (`damage.absorb` in a ruleset).
+#[derive(Clone, Debug)]
+pub struct AbsorbRule {
+    pub pool: Name,
+    /// The share of each hit it shrugs off while it lasts (0.3: hits cost 30% less).
+    pub reduce: f64,
+    /// Points taken off each hit while it lasts, never more than half the hit.
+    pub block: f64,
 }
 
 /// The game mode. A ruleset pack's behaviour is a Python class, which cannot
@@ -1454,6 +1551,11 @@ pub struct Rules {
     pub statuses: Vec<(String, StatusRule)>,
     pub critical_multiplier: f64,
     pub friendly_fire: bool,
+    /// Pools that take damage before health, in order.
+    pub absorb: Vec<AbsorbRule>,
+    /// Does any status stop its holder moving or acting, or break on damage? (Saves looking when none does.)
+    pub any_stops: bool,
+    pub any_breaks: bool,
     pub scoring: Scoring,
     pub camera: String,
 }
@@ -1477,7 +1579,27 @@ impl Rules {
                 ))
             }
         };
+        let status_rules: Vec<(String, StatusRule)> = match get(cfg, "statuses") {
+            Some(Value::Mapping(map)) => map
+                .iter()
+                .map(|(k, s)| {
+                    (
+                        key_text(k),
+                        StatusRule {
+                            default_strength: get_num(s, "default_strength"),
+                            tick: get_num(s, "tick").filter(|x| *x != 0.0),
+                            breaks_on_damage: truthy(get(s, "breaks_on_damage")),
+                            stops_move: words(get(s, "stops")).iter().any(|n| &**n == "move"),
+                            stops_act: words(get(s, "stops")).iter().any(|n| &**n == "act"),
+                        },
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         Ok(Rules {
+            any_stops: status_rules.iter().any(|(_, r)| r.stops_move || r.stops_act),
+            any_breaks: status_rules.iter().any(|(_, r)| r.breaks_on_damage),
             id: id.to_string(),
             tick_rate: get_num(cfg, "tick_rate").map(|x| x as i64).unwrap_or(60),
             gravity: get(cfg, "world").and_then(|w| get_num(w, "gravity")).unwrap_or(18.0),
@@ -1514,6 +1636,9 @@ impl Rules {
                     (
                         k,
                         ResRule {
+                            max: get_num(r, "max"),
+                            decay: get_num(r, "decay").unwrap_or(0.0),
+                            decay_delay: get_num(r, "decay_delay").unwrap_or(0.0),
                             start: parse_start(get(r, "start")),
                             keep_on_respawn: truthy(get(r, "keep_on_respawn")),
                             passive_gain: get_num(r, "passive_gain").unwrap_or(0.0),
@@ -1523,20 +1648,22 @@ impl Rules {
                     )
                 })
                 .collect(),
-            statuses: match get(cfg, "statuses") {
-                Some(Value::Mapping(map)) => map
-                    .iter()
-                    .map(|(k, s)| {
-                        (
-                            key_text(k),
-                            StatusRule { default_strength: get_num(s, "default_strength"), tick: get_num(s, "tick").filter(|x| *x != 0.0) },
-                        )
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            },
+            statuses: status_rules,
             critical_multiplier: get_num(dmg, "critical_multiplier").unwrap_or(2.0),
             friendly_fire: truthy(get(dmg, "friendly_fire")),
+            absorb: match get(dmg, "absorb") {
+                Some(Value::Sequence(list)) => list
+                    .iter()
+                    .map(|a| {
+                        Ok(AbsorbRule {
+                            pool: name(get_str(a, "pool").ok_or(format!("ruleset {id}: every entry of damage.absorb needs a pool"))?),
+                            reduce: get_num(a, "reduce").unwrap_or(0.0),
+                            block: get_num(a, "block").unwrap_or(0.0),
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+                _ => Vec::new(),
+            },
             scoring,
             camera: get_str(cfg, "camera").unwrap_or("first_person").to_string(),
         })
@@ -1646,6 +1773,8 @@ pub struct Pack {
     pub rules: Rules,
     pub player: Option<String>,
     pub notices: Vec<String>,
+    /// Does any deployable end when its owner acts or is hurt? (Saves looking when none does.)
+    pub any_ends_on: bool,
 }
 
 impl Pack {

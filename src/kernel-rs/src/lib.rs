@@ -21,6 +21,7 @@ pub mod nav;
 pub mod physics;
 pub mod pyrand;
 pub mod replay;
+pub mod rides;
 pub mod ruleset;
 pub mod shapes;
 pub mod stats;
@@ -93,6 +94,7 @@ pub fn create_world(pack: Arc<Pack>, seed: i64, player: Option<&str>) -> Result<
                 jump_held: false,
                 at_wall: None,
                 stood_y: None,
+                riding: None,
             };
             let id = world.spawn(Kind::Hero, |e| {
                 e.name = defs::name(&hdef.name);
@@ -102,6 +104,7 @@ pub fn create_world(pack: Arc<Pack>, seed: i64, player: Option<&str>) -> Result<
                 e.mass = hdef.mass;
                 e.motion = Motion::Walker;
                 e.res = ruleset::init_resources(&pack.rules, &hdef.resources);
+                ruleset::add_shared_pools(&pack.rules, &mut e.res);
                 e.hero = Some(Box::new(state));
             });
             forms::init_hero(&mut world, id);
@@ -128,3 +131,7 @@ pub fn create_world(pack: Arc<Pack>, seed: i64, player: Option<&str>) -> Result<
     }
     Ok((world, player_hero))
 }
+
+/// A short hash of this kernel's source files, made when it is built. Part of
+/// a replay's fingerprint: a different kernel may play the same inputs differently.
+pub const SOURCE: &str = env!("HS_KERNEL_SOURCE");

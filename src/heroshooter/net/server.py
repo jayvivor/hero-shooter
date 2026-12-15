@@ -98,9 +98,20 @@ class Session:
     """One round being played: a world, plus everything needed to describe it
     to each view that is connected."""
 
-    def __init__(self, pack, seed, replay=None, record=True):
+    def __init__(self, pack, seed, replay=None, record=True, scene=False, bots=None):
+        """`scene`: make the round a scene, a match that can be changed by hand
+        (True, or a moment from `world.export_scene()` to carry on from). A
+        scene is never recorded.
+
+        `bots`: who plays the heroes no player has. "playbook" is the bot
+        library (heroshooter/bots): state machines that play from outside the
+        kernel, as a player does, so the recording holds every hero's input.
+        "kernel" is the simple bot built into the kernel. Default: playbook,
+        except in a scene (where tests place heroes by hand) and for a build
+        with the same hero on both teams (which a session cannot tell apart)."""
         self.pack = pack
-        self.world, _ = create_world(pack, seed=seed)
+        self.world, _ = create_world(pack, seed=seed, scene=scene)
+        record = record and not scene
         self.heroes = {h.state["base_def"]: h for h in self.world.heroes()}      # hero id -> entity
         self.replay = replay
         self.replay_heroes = replay.heroes(self.world) if replay is not None else None      # a replay's own names for its players
@@ -112,17 +123,37 @@ class Session:
         self.humans = {}                # hero id -> the name of the player controlling it
         self.tones = {}
         self._hello = None
+        self.bots = None
+        distinct = len(self.heroes) == len(self.world.heroes())
+        if bots is None:
+            bots = "kernel" if scene or not distinct else "playbook"
+        if bots == "playbook" and replay is None:
+            if not distinct:
+                raise ValueError("the playbook bots need every hero in the match to be a different hero")
+            from ..bots import BotManager
+            self.bots = BotManager(self.world, seed=seed)
+            self.key_of = {h.id: key for key, h in self.heroes.items()}
+            if self.recorder is not None:
+                self.recorder.people = set()
+            for key, hero in self.heroes.items():       # to the kernel, every hero is played from outside
+                take_control(hero, "human")
+                if self.recorder is not None:
+                    self.recorder.note_control(key, "human")
 
     # ----------------------------------------------------------- players
     def set_control(self, hero_id, player_name):
         """Give a hero to a player (by name), or back to a bot (None)."""
         hero = self.heroes[hero_id]
-        mode = "human" if player_name else "bot"
+        mode = "human" if player_name or self.bots is not None else "bot"
         take_control(hero, mode)
         if player_name:
             self.humans[hero_id] = player_name
         else:
             self.humans.pop(hero_id, None)
+        if self.bots is not None:               # the bot library steps aside, or picks the hero back up
+            (self.bots.release if player_name else self.bots.reclaim)(hero.id)
+            if player_name and self.recorder is not None:
+                self.recorder.people.add(hero_id)
         if self.recorder is not None:
             self.recorder.note_control(hero_id, mode)
 
@@ -232,6 +263,14 @@ class Session:
         world = self.world
         if self.replay is not None:
             self.replay.feed(world, self.replay_heroes)
+        elif self.bots is not None:
+            for entity, (mx, mz, yaw, pitch, buttons) in self.bots.play(apply=False).items():
+                key = self.key_of[entity]
+                # rounded to what a replay file stores, as a player's input is
+                packed = pack_input(mx, mz, yaw, pitch, buttons)
+                apply_packed(self.heroes[key], packed)
+                if self.recorder is not None:
+                    self.recorder.note_input(key, packed)
         world.step()
         if self.replay is not None:
             if self.replay.check(world) is False:
@@ -308,6 +347,8 @@ class Session:
             form = h.state.get("form")
             if form is not None:        # which form, and whose it is (another hero's, when polymorphed)
                 entry["form"] = [form["root"], form["name"]]
+            if h.state.get("riding") is not None:       # carried by this hero (its entity id)
+                entry["riding"] = h.state["riding"]
             sw = h.state.get("swing")
             if sw and alive:
                 body = ability_rules.swing_body(world.pack.heroes[h.def_key], sw)
@@ -323,6 +364,18 @@ class Session:
                       "scores": match["scores"], "winner": match.get("winner")},
             "heroes": heroes, "things": [self._thing(e) for e in world.things()],
         }
+        # deployables only some sides are told about (`visible_to`), e.g. a cloak the enemy must not see
+        guarded = [e for e in world.things() if getattr(e, "visible_to", None)]
+
+        def unseen(team):
+            """Ids of the deployables a view on this team is not told about."""
+            out = set()
+            for e in guarded:
+                side = "allies" if e.team == team else "enemies"
+                if "all" not in e.visible_to and side not in e.visible_to:
+                    out.add(e.id)
+            return out
+
         objective = rs.objective(world)
         if objective is not None:
             shared["objective"] = _round(objective)
@@ -348,10 +401,13 @@ class Session:
             which = ("blind", me.id) if blind else me.team
             if which not in heads:
                 hidden = rs.hidden_from(world, me.team)
+                secret = unseen(me.team) if guarded else None
                 if blind:
                     part = dict(shared, heroes=[h for h in heroes if h["id"] == me.id], things=[])
-                elif hidden:
+                elif hidden or secret:
                     part = dict(shared, heroes=[h for h in heroes if h["id"] not in hidden])
+                    if secret:
+                        part["things"] = [t for t in shared["things"] if t["id"] not in secret]
                 else:
                     part = None
                 heads[which] = head if part is None else json.dumps(part, separators=(",", ":"))[:-1]
@@ -509,7 +565,7 @@ class Session:
     def apply_choice(self, hero_id, msg):
         """A player picks which option one of their hero's slots uses."""
         hero = self.heroes.get(hero_id)
-        if hero is None or self.replay is not None or hero.controller != "human":
+        if hero is None or self.replay is not None or hero_id not in self.humans:
             return
         slot, name = str(msg.get("slot", "")), str(msg.get("ability", ""))
         if ability_rules.choose(self.world, hero, slot, name) and self.recorder is not None:
@@ -517,7 +573,7 @@ class Session:
 
     def apply_input(self, hero_id, msg):
         hero = self.heroes.get(hero_id)
-        if hero is None or self.replay is not None or hero.controller != "human":
+        if hero is None or self.replay is not None or hero_id not in self.humans:
             return
         try:
             # rounded to what a replay file stores, so a replay sees exactly the same input
@@ -564,11 +620,16 @@ class Server:
 
     def __init__(self, pack, seed=1, player=None, host="127.0.0.1", port=DEFAULT_PORT,
                  exit_when_client_leaves=False, log=print, replay=None, record_to=None, start=0.0,
-                 lobby=False, min_players=1, lag_ms=0.0):
+                 lobby=False, min_players=1, lag_ms=0.0, scene=False, bots=None):
         """`record_to` is a folder: every round played is saved there as a replay.
         `replay` plays one back instead, from `start` seconds in. `lag_ms` holds
-        every message back to imitate a slow connection (that much round trip)."""
-        self.pack, self.seed, self.player = pack, seed, player
+        every message back to imitate a slow connection (that much round trip).
+        `scene`: every round is a scene, which can be changed by hand and so is
+        not recorded."""
+        if scene and record_to is not None:
+            raise ValueError("a scene cannot be recorded: leave out record_to, or scene")
+        self.pack, self.seed, self.player, self.scene = pack, seed, player, bool(scene)
+        self.bots = bots                # "playbook", "kernel" or None for the session's default
         self.exit_when_client_leaves = exit_when_client_leaves
         self.log = log
         self.replay, self.record_to, self.start = replay, record_to, start
@@ -667,7 +728,8 @@ class Server:
             self.session = Session(self.pack, self.replay.header["seed"], replay=self.replay)
             self.skip_to(self.start if start is None else start)
         else:
-            self.session = Session(self.pack, self.seed + self.rounds, record=self.record_to is not None)
+            self.session = Session(self.pack, self.seed + self.rounds, record=self.record_to is not None,
+                                   scene=self.scene, bots=self.bots)
             for c in self.clients.values():
                 if c.claim:
                     self.session.set_control(c.claim, c.name)

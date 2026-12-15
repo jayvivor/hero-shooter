@@ -28,32 +28,24 @@ state back as a NumPy array. See `python/README.md`.
 
     pip install ./kernel-rs/python
 
-## Checking it against Python
+## Checking it still plays the same
 
-    python src/kernel-rs/tools/parity.py --all
+    python src/tests/reference_test.py
 
-This steps both kernels side by side and compares, after every tick, every
-hero's position, velocity, aim, input, pools, statuses, cooldowns and bot
-timer, every deployable, the scores and the clock, as exact bit patterns. It
-stops at the first difference and prints it. `--all` covers every game mode
-(with the flag's and the hill's state compared too), every map, a mirror
-match, a build with tweaks, matches with players joining and leaving
-(recorded in Python, replayed in both), and short-rule versions of capture
-the flag and king of the hill that reach overtime, sudden death, the hard
-limit and a flag going home. It also covers the dnd build: rounds of bots,
-and rounds in the open arena with all twelve heroes played by made-up players
-who press all sixteen buttons, keep preparing other spells and have their
-ultimates nearly free, so that forms, a polymorph, veils, illusions, summons,
-parries and a revive all come up. Each of those runs lists what did.
+plays sixteen reference matches (eight builds, two seeds, a minute each) and
+compares a running hash of every tick's full state, bit for bit, with the
+digests stored in `src/tests/reference/digests.json`. A change that adds
+something new must leave them alone. A change to a rule those matches use
+will alter them: check that is what you meant, then `--record`.
 
-    python src/kernel-rs/tools/parity.py --build config/builds/dnd.yaml --map arena \
-        --cheap-ultimates --players --play wizard,druid,warlock,barbarian
-
-does the same for one build and the heroes you name.
+This kernel was ported from a Python prototype and used to be compared with
+it tick for tick (`tools/parity.py`). The prototype is no longer kept in
+step, so that tool is retired; the reference matches were recorded from this
+kernel while the two still agreed.
 
     cargo test --release --manifest-path src/kernel-rs/Cargo.toml
 
-runs the tests that need no Python, including snapshot and restore mid-round.
+runs the kernel's own tests, including snapshot and restore mid-round.
 
 ## What is here
 

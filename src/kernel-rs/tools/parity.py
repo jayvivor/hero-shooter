@@ -1,4 +1,11 @@
-"""Check that the Rust kernel plays exactly the round the Python kernel plays.
+"""RETIRED. This compared the Rust kernel with the Python prototype it was
+ported from, tick for tick. The Python kernel is no longer kept in step (new
+rules go into the Rust kernel only), so this tool will report differences on
+any build that uses them and is not run by CI. What replaced it is
+src/tests/reference_test.py, which checks the Rust kernel against its own
+recorded matches. Kept for the record.
+
+Check that the Rust kernel plays exactly the round the Python kernel plays.
 
 Both kernels are started from the same build and seed and stepped side by
 side. After every tick, every number that matters (each hero's position,
@@ -46,7 +53,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(SRC))
 
 from heroshooter.kernel.vec import yaw_pitch_to  # noqa: E402
-from heroshooter.packs import create_world, load_build  # noqa: E402
+from heroshooter.packs import create_prototype_world as create_world, load_build  # noqa: E402
 from heroshooter.replay import Recorder, Replay, apply_packed, pack_input, take_control  # noqa: E402
 
 KERNEL = HERE.parent / "target" / "release" / "heroshooter-kernel"

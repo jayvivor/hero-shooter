@@ -46,17 +46,18 @@ pub fn walker_system(world: &mut World) {
     let (accel, friction, stop_speed, step_height) = (rules.acceleration, rules.friction, rules.stop_speed, rules.step_height);
     let playing = world.m.phase == Phase::Playing;
     let mut alive = Vec::new();
+    crate::rides::tick(world, dt);
     for id in world.hero_ids() {
         let mut jumped = 0;
-        if !world.entities[&id].h().alive {
-            continue;
+        if !world.entities[&id].h().alive || world.entities[&id].h().riding.is_some() {
+            continue; // a rider is moved by its carrier, below
         }
         let inp = input_of(world, &world.entities[&id]);
         let (vx, vy, vz, radius, height, was_grounded) = {
             let e = world.ent_mut(id).unwrap();
             alive.push(id);
             let [mut vx, mut vy, mut vz] = e.vel;
-            let can_move = playing && ruleset::can_move(e);
+            let can_move = playing && ruleset::can_move(e, rules);
             let speed_scale = ruleset::move_speed_scale(e);
             let flying = ruleset::has_status(e, "flying");
             let (yaw, pitch, y) = (e.yaw, e.pitch, e.pos[1]);
@@ -207,6 +208,7 @@ pub fn walker_system(world: &mut World) {
     if rules.enemies_block {
         separate(world, &alive, step_height);
     }
+    crate::rides::follow(world);
 }
 
 /// Speed up toward the wish direction without capping existing momentum.

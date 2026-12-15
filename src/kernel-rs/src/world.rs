@@ -172,6 +172,21 @@ pub struct HeroState {
     pub at_wall: Option<(f64, f64)>,
     /// The height the hero last stood at, kept while it can fly or climb.
     pub stood_y: Option<f64>,
+    /// The hero this one is riding, if any.
+    pub riding: Option<Ride>,
+}
+
+/// One hero carried by another. The rider goes where the carrier goes, can
+/// still aim and use its abilities, and is still hit on its own shapes.
+#[derive(Clone, Debug)]
+pub struct Ride {
+    pub carrier: u32,
+    /// Where the rider sits, in the carrier's frame (x right, y up, z forward).
+    pub offset: V3,
+    /// Statuses the rider has for as long as it rides, with their strengths.
+    pub hold: Vec<(Name, f64)>,
+    /// Seconds left, if the ride has a time limit.
+    pub time: Option<f64>,
 }
 
 impl HeroState {
@@ -214,6 +229,8 @@ pub struct ThingState {
     pub strike: f64,
     pub path: Vec<(f64, f64)>,
     pub quarry: Option<u32>,
+    /// Seconds since it last made the sound it keeps making.
+    pub noise: f64,
 }
 
 /// One thing in the world.
@@ -373,6 +390,12 @@ pub enum Event {
     FormChanged { hero: u32, form: Name },
     FormBroken { hero: u32, form: Name },
     LoadoutChanged { hero: u32, slot: Slot, ability: Name },
+    Mounted { hero: u32, carrier: u32 },
+    Dismounted { hero: u32, carrier: u32 },
+    /// For views only: a cone step was used (drawn as a wide shot).
+    Cone { hero: u32, team: Option<u8>, start: V3, end: V3, angle: f64, helpful: bool, ability: Option<Name> },
+    /// For views only: a deployable made the sound it keeps making.
+    Noise { id: u32, pos: V3, sound: Name },
 }
 
 impl Event {
@@ -397,6 +420,10 @@ impl Event {
             Event::FormChanged { .. } => "form_changed",
             Event::FormBroken { .. } => "form_broken",
             Event::LoadoutChanged { .. } => "loadout_changed",
+            Event::Mounted { .. } => "mounted",
+            Event::Dismounted { .. } => "dismounted",
+            Event::Cone { .. } => "cone",
+            Event::Noise { .. } => "noise",
         }
     }
 
@@ -434,10 +461,13 @@ impl Event {
             (Event::EntitySpawned { owner, .. }, "owner") => id_is(*owner),
             (Event::EntitySpawned { id, .. }, "id") | (Event::EntityRemoved { id, .. }, "id") | (Event::EntityDestroyed { id, .. }, "id") => id_is(*id),
             (Event::EntityDestroyed { by, .. }, "by") => id_is(*by),
-            (Event::Ray { hero, .. }, "hero") | (Event::Burst { hero, .. }, "hero") => id_is(*hero),
+            (Event::Ray { hero, .. }, "hero") | (Event::Burst { hero, .. }, "hero") | (Event::Cone { hero, .. }, "hero") => id_is(*hero),
+            (Event::Noise { id, .. }, "id") => id_is(*id),
             (Event::Parried { hero, .. }, "hero") | (Event::MarkLost { hero, .. }, "hero") => id_is(*hero),
             (Event::FormChanged { hero, .. }, "hero") | (Event::FormBroken { hero, .. }, "hero") => id_is(*hero),
             (Event::LoadoutChanged { hero, .. }, "hero") => id_is(*hero),
+            (Event::Mounted { hero, .. }, "hero") | (Event::Dismounted { hero, .. }, "hero") => id_is(*hero),
+            (Event::Mounted { carrier, .. }, "carrier") | (Event::Dismounted { carrier, .. }, "carrier") => id_is(*carrier),
             (Event::Parried { attacker, .. }, "attacker") => id_is(*attacker),
             (Event::MarkLost { target, .. }, "target") => id_is(*target),
             (Event::MarkLost { reason, .. }, "reason") => text_is(Some(reason)),
@@ -895,7 +925,7 @@ impl World {
         self.events.push_back(event);
     }
 
-    fn dispatch(&mut self) {
+    pub fn dispatch(&mut self) {
         let mut handled = 0;
         while let Some(event) = self.events.pop_front() {
             crate::ruleset::on_event(self, &event);

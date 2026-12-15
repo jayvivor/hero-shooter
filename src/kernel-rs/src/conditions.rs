@@ -44,6 +44,16 @@ pub fn sees(world: &World, viewer: &Entity, other: &Entity) -> bool {
     world.los(viewer.eye(), chest(other))
 }
 
+/// The other heroes on a hero's team.
+fn allies<'a>(world: &'a World, me: &'a Entity) -> impl Iterator<Item = &'a Entity> {
+    world.heroes().filter(move |h| h.id != me.id && h.team == me.team)
+}
+
+/// Is this entity the hero with this id (whatever form it is in)?
+fn is_hero(world: &World, e: &Entity, id: &str) -> bool {
+    world.pack.heroes[e.h().base_def].id == id
+}
+
 /// True if every line of `when` is true (an empty one always is).
 pub fn holds(world: &World, hero: u32, target: Option<u32>, when: &[Cond]) -> bool {
     if when.is_empty() {
@@ -74,6 +84,12 @@ pub fn holds(world: &World, hero: u32, target: Option<u32>, when: &[Cond]) -> bo
                 seen == *want
             }
             Cond::TargetIsMark(want) => target.is_some_and(|t| marked_by(t, hero)) == *want,
+            Cond::AllyOnTeam(ids) => ids.iter().all(|want| allies(world, me).any(|a| is_hero(world, a, want))),
+            Cond::AllyNear { hero: who, range } => allies(world, me).any(|a| {
+                a.alive_flag() && who.as_ref().is_none_or(|w| is_hero(world, a, w)) && vecm::dist(a.pos, me.pos) <= *range
+            }),
+            Cond::Riding(want) => me.h().riding.is_some() == *want,
+            Cond::Carrying(want) => ruleset::riders_of(world, hero).next().is_some() == *want,
         };
         if !ok {
             return false;

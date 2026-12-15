@@ -13,8 +13,10 @@ use crate::contracts::{submit, Effect, Outcome};
 use crate::defs::*;
 use crate::forms;
 use crate::nav::NavGrid;
+pub use crate::rides::riders_of;
+use crate::rides;
 use crate::things;
-use crate::vecm::{hypot, pymax, pymin, pymod, radians, PI, V3};
+use crate::vecm::{self, hypot, pymax, pymin, pymod, radians, PI, V3};
 use crate::walker;
 use crate::world::{Entity, Event, Flag, FlagState, Hill, HillStage, Kind, Phase, Pool, Status, World};
 
@@ -90,7 +92,7 @@ fn announce(world: &mut World, text: String, team: Option<u8>, sound: &'static s
 }
 
 /// Once a tick while a round is being played: the game mode's own rules.
-fn tick_mode(world: &mut World, dt: f64) {
+pub fn tick_mode(world: &mut World, dt: f64) {
     match world.pack.rules.scoring {
         Scoring::Capture => {
             let mut flag = world.m.flag.take().expect("capture the flag keeps a flag");
@@ -339,6 +341,23 @@ pub fn init_resources(rules: &Rules, resdefs: &[(Name, ResDef)]) -> Vec<(Name, P
         .collect()
 }
 
+/// Give a hero the pools the ruleset says every hero has (a resource with a
+/// `max` of its own), unless the hero's file already lists them.
+pub fn add_shared_pools(rules: &Rules, pools: &mut Vec<(Name, Pool)>) {
+    for (rname, rule) in &rules.resources {
+        let Some(top) = rule.max else { continue };
+        if pools.iter().any(|(n, _)| &**n == rname.as_str()) {
+            continue;
+        }
+        let value = match rule.start {
+            Some(Start::Max) => top,
+            Some(Start::Value(v)) => v,
+            None => 0.0,
+        };
+        pools.push((name(rname), Pool { value, max: top, start: value, regen: 0.0, regen_delay: 0.0, since: 999.0 }));
+    }
+}
+
 // ------------------------------------------------------------------- queries
 
 pub fn resource(e: &Entity, name: &str) -> f64 {
@@ -364,12 +383,20 @@ pub fn strength(e: &Entity, name: &str) -> f64 {
     e.hero.as_ref().and_then(|h| h.statuses.iter().find(|(n, _)| &**n == name)).map(|(_, s)| s.strength).unwrap_or(0.0)
 }
 
-pub fn can_act(e: &Entity) -> bool {
-    !(has_status(e, "stunned") || has_status(e, "channeling"))
+/// Does the hero hold a status whose rule says so (`stops: [move]`, `stops: [act]`)?
+fn stopped(e: &Entity, rules: &Rules, pick: fn(&StatusRule) -> bool) -> bool {
+    e.hero.as_ref().is_some_and(|h| h.statuses.iter().any(|(n, _)| rules.status(n).is_some_and(pick)))
 }
 
-pub fn can_move(e: &Entity) -> bool {
-    !(has_status(e, "stunned") || has_status(e, "rooted") || has_status(e, "channeling"))
+pub fn can_act(e: &Entity, rules: &Rules) -> bool {
+    !(has_status(e, "stunned") || has_status(e, "channeling") || (rules.any_stops && stopped(e, rules, |r| r.stops_act)))
+}
+
+pub fn can_move(e: &Entity, rules: &Rules) -> bool {
+    !(has_status(e, "stunned")
+        || has_status(e, "rooted")
+        || has_status(e, "channeling")
+        || (rules.any_stops && stopped(e, rules, |r| r.stops_move)))
 }
 
 /// May this hero use the ability in this slot? `silenced` leaves only plain
@@ -436,8 +463,16 @@ pub fn hidden_from(world: &World, team: Option<u8>) -> Vec<u32> {
         if e.team.is_none() || e.team == team || !e.t().veil {
             continue;
         }
+        let (h, t) = e.t().def;
+        let reveal = world.pack.heroes[h].entities[t].veil_reveal;
         for hid in &e.t().inside {
-            if world.ent(*hid).is_some_and(|h| h.kind == Kind::Hero && h.team != team) && !hidden.contains(hid) {
+            let Some(hero) = world.ent(*hid).filter(|h| h.kind == Kind::Hero && h.team != team) else { continue };
+            if hidden.contains(hid) {
+                continue;
+            }
+            // a veil that fails up close: one of the team standing near enough sees through it for all of them
+            let near = reveal.is_some_and(|r| world.heroes().any(|v| v.team == team && v.alive_flag() && vecm::dist(v.pos, hero.pos) <= r));
+            if !near {
                 hidden.push(*hid);
             }
         }
@@ -624,6 +659,8 @@ fn apply_kit(world: &mut World, eff: &Effect, kit: &KitDef) -> Outcome {
             }
             Outcome::amount(1.0)
         }
+        KitDef::Ride { offset, hold, duration } => done(rides::mount(world, eff.instigator, target, *offset, hold, *duration)),
+        KitDef::Dismount => done(rides::dismount(world, target, true)),
         KitDef::Unknown => Outcome::blocked(),
     }
 }
@@ -732,14 +769,45 @@ fn apply_damage(world: &mut World, eff: &Effect, amount: f64) -> Outcome {
         }
         return Outcome::amount(dealt);
     }
+    // Pools the ruleset puts in front of health take the hit first, in order.
+    // Each one that holds anything pays for as much of the hit as it can, at
+    // its own price; whatever share it could not pay for goes on to the next.
+    let pack = world.pack.clone();
+    let (mut left, mut soaked) = (amount, 0.0);
+    for layer in &pack.rules.absorb {
+        if left <= 0.0 {
+            break;
+        }
+        let Some(pool) = world.ent_mut(eff.target).and_then(|t| t.pool_mut(&layer.pool)).filter(|p| p.value > 0.0) else { continue };
+        pool.since = 0.0;
+        let cost = left * (1.0 - layer.reduce) - pymin(layer.block, left * 0.5);
+        if cost <= 0.0 {
+            left = 0.0; // shrugged off entirely
+            break;
+        }
+        let take = pymin(cost, pool.value);
+        pool.value -= take;
+        soaked += take;
+        left *= 1.0 - take / cost;
+    }
+    let absorbed = soaked > 0.0 && left <= 0.0;
     let Some(pool) = world.ent_mut(eff.target).and_then(|t| t.pool_mut("health")) else {
-        return Outcome::blocked();
+        return if soaked > 0.0 { Outcome::amount(soaked) } else { Outcome::blocked() };
     };
-    let dealt = pymin(amount, pool.value);
-    pool.value -= dealt;
-    pool.since = 0.0;
+    let dealt = if absorbed { 0.0 } else { pymin(left, pool.value) };
+    if !absorbed {
+        pool.value -= dealt;
+        pool.since = 0.0;
+    }
+    let emptied = !absorbed && pool.value <= 0.0;
+    let dealt = dealt + soaked;
     let mut result = Outcome { amount: dealt, crit: eff.crit, ..Default::default() };
-    if pool.value <= 0.0 {
+    if dealt > 0.0 && kind == Kind::Hero && pack.rules.any_breaks {
+        // statuses that end when their holder is hurt (sleep)
+        let h = world.ent_mut(eff.target).unwrap().h_mut();
+        h.statuses.retain(|(n, _)| !pack.rules.status(n).is_some_and(|r| r.breaks_on_damage));
+    }
+    if emptied {
         if kind == Kind::Hero && forms::breaks(world, eff.target) {
             return result; // that was a form's health: the form is gone, the hero is not
         }
@@ -763,6 +831,10 @@ fn apply_resource(world: &mut World, eff: &Effect, name: &Name, delta: f64) -> O
     if change < 0.0 {
         pool.since = 0.0;
     }
+    if change > 0.0 && world.pack.rules.resource(name).is_some_and(|r| r.decay > 0.0) {
+        world.ent_mut(eff.target).unwrap().pool_mut(name).unwrap().since = 0.0; // topped up: it holds before it fades again
+    }
+    let pool = world.ent_mut(eff.target).unwrap().pool_mut(name).unwrap();
     if &**name == "health" && pool.value <= 0.0 && kind == Kind::Hero {
         declare_defeat(world, eff.target, eff.instigator, eff.ability.clone());
     }
@@ -912,16 +984,28 @@ fn tick_zones(world: &mut World, dt: f64) {
 }
 
 fn tick_resources(world: &mut World, dt: f64) {
-    let passive = world.pack.rules.resource("ult_charge").map(|r| r.passive_gain).unwrap_or(0.0) * dt;
+    let pack = world.pack.clone();
+    let passive = pack.rules.resource("ult_charge").map(|r| r.passive_gain).unwrap_or(0.0) * dt;
+    // pools that fade by themselves (bonus health): name, points per second, seconds before it starts
+    let fading: Vec<(&str, f64, f64)> =
+        pack.rules.resources.iter().filter(|(_, r)| r.decay > 0.0).map(|(n, r)| (n.as_str(), r.decay, r.decay_delay)).collect();
     for e in world.entities.values_mut() {
         if e.res.is_empty() {
             continue;
         }
-        for (_, pool) in e.res.iter_mut() {
+        for (pname, pool) in e.res.iter_mut() {
             if pool.regen > 0.0 {
                 pool.since += dt;
                 if pool.since >= pool.regen_delay && pool.value < pool.max {
                     pool.value = pymin(pool.max, pool.value + pool.regen * dt);
+                }
+            }
+            if let Some((_, rate, delay)) = fading.iter().find(|(n, _, _)| *n == &**pname) {
+                if pool.regen <= 0.0 {
+                    pool.since += dt;
+                }
+                if pool.value > 0.0 && pool.since >= *delay {
+                    pool.value = pymax(0.0, pool.value - rate * dt);
                 }
             }
         }
@@ -996,7 +1080,7 @@ fn tick_respawns(world: &mut World, dt: f64) {
     }
 }
 
-fn check_round_end(world: &mut World) {
+pub fn check_round_end(world: &mut World) {
     if world.pack.rules.scoring == Scoring::Hill {
         let firm = world.m.hill.as_ref().is_some_and(|h| h.stage == HillStage::Firm);
         if world.m.time >= world.pack.rules.hard_limit {
@@ -1030,6 +1114,16 @@ pub fn end_round(world: &mut World, winner: Option<u8>) {
 /// The ruleset watches what happens. Here: ultimate charge from damage dealt
 /// and healing done.
 pub fn on_event(world: &mut World, event: &Event) {
+    if world.pack.any_ends_on {
+        // deployables that end when their owner acts, or is hurt (a cloak)
+        match event {
+            Event::AbilityUsed { hero, .. } => end_things_of(world, *hero, |d| d.ends_on_act),
+            Event::EffectApplied { kind: EffectKind::Damage, target, amount, blocked: false, .. } if *amount > 0.0 => {
+                end_things_of(world, *target, |d| d.ends_on_hurt)
+            }
+            _ => {}
+        }
+    }
     let Event::EffectApplied { kind, instigator, target, resource, amount, blocked, .. } = event else { return };
     if *blocked || *amount <= 0.0 {
         return;
@@ -1051,6 +1145,19 @@ pub fn on_event(world: &mut World, event: &Event) {
     if gain != 0.0 {
         let pool = world.ent_mut(*instigator).unwrap().pool_mut("ult_charge").unwrap();
         pool.value = pymin(pool.max, pool.value + gain);
+    }
+}
+
+/// End the deployables of `owner` that `pick` chooses. One made this very
+/// tick is left alone: the ability that made it is not what ends it.
+fn end_things_of(world: &mut World, owner: u32, pick: fn(&EntityDef) -> bool) {
+    let pack = world.pack.clone();
+    for id in world.thing_ids() {
+        let Some(e) = world.ent(id).filter(|e| e.owner == Some(owner)) else { continue };
+        let (h, t) = e.t().def;
+        if e.t().age > 0.0 && pick(&pack.heroes[h].entities[t]) {
+            things::end_entity(world, id, true);
+        }
     }
 }
 
@@ -1163,6 +1270,7 @@ pub fn respawn(world: &mut World, hero: u32) {
     h.input.yaw = yaw;
     h.input.pitch = 0.0;
     h.alive = true;
+    h.riding = None;
     let protect = pack.rules.spawn_protection;
     if protect > 0.0 {
         let st = Status { time: protect, strength: 1.0, tick: 0.0, source: hero, ability: None };

@@ -27,7 +27,7 @@ BEHIND = (6.0, 0.0, 16.0)    # the far side of the wall that stands at x = 0
 
 def scene(seed=1):
     pack = load_build(BUILD)
-    world, _ = create_world(pack, seed=seed)
+    world, _ = create_world(pack, seed=seed, scene=True)
     world.state["match"]["phase"] = "playing"
     world.log = []
     world.listeners.append(lambda w, ev: w.log.append(ev))
@@ -723,7 +723,7 @@ def test_views():
     import random
     from heroshooter.net.server import Session
     pack = load_build(BUILD)
-    session = Session(pack, seed=11, record=False)
+    session = Session(pack, seed=11, record=False, scene=True)
     world, dice = session.world, random.Random(5)
     for hid in session.heroes:
         session.set_control(hid, "player " + hid)

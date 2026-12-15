@@ -17,7 +17,7 @@ MOVE_KINDS = {"push", "pull", "teleport"}
 MOTIONS = {"static", "scripted", "ballistic", "seeker"}
 OPTIONAL_TOP_KEYS = {"forms", "default_form", "loadout"}
 FORM_KEYS = {"name", "duration", "movement", "body", "hit_shapes", "health", "statuses", "keeps", "scale", "color"}
-KIT_CHANGES = {"form", "cycle", "cooldown", "possess"}
+KIT_CHANGES = {"form", "cycle", "cooldown", "possess", "ride", "dismount"}
 SEEKER_KEYS = {"mode", "speed", "targets", "leash", "reach", "strike", "hover"}
 TOP_KEYS = {
     "schema", "id", "name", "role", "tags", "tuned_for", "resources", "body",
@@ -29,7 +29,7 @@ ENTITY_KEYS = {
     "on_hit_ally", "on_hit_enemy", "sensor", "on_enter", "while_inside",
     "on_tick", "on_end", "attached_to", "offset", "solid", "solid_to",
     "resources", "hit_shapes", "hittable_by", "absorbs_into", "limit", "model", "color", "sound", "look",
-    "behaviour", "noise", "veil", "parry_window", "looks_like",
+    "behaviour", "noise", "veil", "parry_window", "looks_like", "ends_on", "visible_to",
 }
 ABILITY_KEYS = {"name", "slot", "trigger", "cost", "cooldown", "cast_time", "animation", "sound", "look", "do",
                 "form", "option", "charge"}
@@ -51,6 +51,9 @@ class HeroChecker:
         self.scripts = scripts
         self.sounds = sounds            # names in the sound list, or None when there is no list to check against
         self.resources = set(data.get("resources") or {})
+        # pools the ruleset gives every hero (a resource with a `max` of its own)
+        self.resources |= {n for n, r in ((ruleset_cfg or {}).get("resources") or {}).items()
+                           if isinstance(r, dict) and "max" in r}
         self.entities = data.get("entities") or {}
         self.used_entities = set()
         self.forms = data.get("forms") or {}

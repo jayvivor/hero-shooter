@@ -109,36 +109,29 @@ jobs:
           cargo build --release
           cargo test --release
 
-      - name: The two kernels play the same match
+      - name: Build the Rust kernel's Python module
+        # everything below plays its matches in the Rust kernel, through this module
         run: |
-          for build in default.yaml koth.yaml ctf.yaml dm/pit.yaml dm/steps.yaml dm/catacomb.yaml dnd.yaml; do
-            echo "::group::$build"
-            python src/kernel-rs/tools/parity.py --build "config/builds/$build" --seeds 1 2 --seconds 60
-            echo "::endgroup::"
-          done
-          # bots never prepare another spell and seldom land everything: every dnd hero played by a
-          # made-up player on open ground, pressing every button, with ultimates nearly free
-          echo "::group::dnd.yaml, every hero played"
-          python src/kernel-rs/tools/parity.py --build config/builds/dnd.yaml --map arena --cheap-ultimates --players \
-            --play barbarian,paladin,warlock,rogue,bard,druid,fighter,ranger,monk,wizard,cleric,sorcerer --seeds 1 2
-          echo "::endgroup::"
+          pip install ./src/kernel-rs/python ./src/training/senses-rs
+          python -c "import hskernel, hssenses; m = hskernel.Match(hskernel.load('config/builds/dm/pit.yaml'), seed=1); m.step(600); print('packs', m.packs, 'scores', m.scores)"
 
-      - name: Python kernel and game server
+      - name: Game server, replays and scenes, on the Rust kernel
         working-directory: src
         run: |
+          python tests/reference_test.py      # the kernel still plays the reference matches bit for bit
           python tests/smoke_test.py
           python tests/modes_test.py
+          python tests/rules_test.py
+          python tests/bots_test.py
+          python tests/kernel_api_test.py
           python tests/seat_replay_test.py
           python tests/replay_versions_test.py
           python tests/server_test.py
           python tests/multiplayer_test.py
           python tests/dnd_test.py
 
-      - name: The Python side of the Rust kernel, and the training code
-        run: |
-          pip install ./src/kernel-rs/python ./src/training/senses-rs
-          python -c "import hskernel, hssenses; m = hskernel.Match(hskernel.load('config/builds/dm/pit.yaml'), seed=1); m.step(600); print('packs', m.packs, 'scores', m.scores)"
-          python -m compileall -q src/training src/scripts src/manager src/heroshooter
+      - name: The training code compiles
+        run: python -m compileall -q src/training src/scripts src/manager src/heroshooter
 
       - name: Content and a run's build, the way a pod gets them
         # push the packs to a folder standing in for the content bucket, fetch them back as a pod would,

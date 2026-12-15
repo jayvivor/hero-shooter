@@ -1,0 +1,119 @@
+# Nib: a showcase damage hero. Shows RIDING (Hop On puts Nib on an ally's
+# shoulders), an ability that changes WHILE RIDING, and a TEAM-UP condition.
+schema: hero/1
+id: nib
+name: Nib
+role: dps
+tags: [showcase]
+
+tuned_for:
+  ruleset: showcase
+  health_range: [150, 800]
+
+resources:
+  health: {max: 175}
+  ammo: {max: 12}
+  ult_charge: {max: 1500, start: 0}
+
+body:
+  shape: capsule
+  height: 1.3
+  radius: 0.35
+  eye_height: 1.15
+  mass: 50
+
+hit_shapes:
+  body: {shape: capsule, height: 1.1, radius: 0.33, at: [0, 0.55, 0]}
+  head: {shape: sphere, radius: 0.16, at: [0, 1.2, 0], tags: [critical]}
+
+movement:
+  walk_speed: 6.5
+  jump_height: 1.4
+  air_control: 0.4
+
+model:
+  file: nib.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  # Fires faster shots from a carrier's shoulders: `riding` is a condition.
+  pea_shooter:
+    name: Pea Shooter
+    slot: primary
+    trigger: hold
+    cost: {ammo: 1}
+    cooldown: 0.3
+    do:
+      - if:
+          when: {riding: true}
+          do:
+            - ray:
+                range: 60
+                affects: [enemies]
+                on_hit:
+                  - damage: {amount: 30, tags: [bullet]}
+          else:
+            - ray:
+                range: 60
+                affects: [enemies]
+                on_hit:
+                  - damage: {amount: 20, tags: [bullet]}
+
+  # RIDING. `kit: {ride: ...}` puts whoever uses the ability onto the ally it
+  # lands on. The rider goes where the carrier goes and cannot walk, but still
+  # aims, still uses its abilities and can still be hit. It gets off by
+  # pressing jump, or when either of them is defeated.
+  #   offset   where the rider sits on the carrier: [right, up, forward]
+  #   hold     statuses the rider has for as long as it rides, with strengths
+  # A `duration` beside `ride` would limit the ride to that many seconds.
+  hop_on:
+    name: Hop On
+    slot: ability_1
+    trigger: press
+    cooldown: 6
+    do:
+      - ray:
+          range: 6
+          radius: 0.5
+          affects: [allies]
+          on_hit:
+            - kit: {ride: {offset: [0, 2.3, 0], hold: {damage_resist: 0.3}}}
+
+  # A TEAM-UP: only does anything with Timber on the team.
+  acorn_bomb:
+    name: Acorn Bomb
+    slot: ability_2
+    trigger: press
+    cooldown: 10
+    do:
+      - if:
+          when: {ally_on_team: timber}
+          do:
+            - ray:
+                range: 40
+                radius: 0.3
+                affects: [enemies]
+                on_hit:
+                  - damage: {amount: 70, tags: [explosive]}
+
+  reload:
+    name: Reload
+    slot: reload
+    trigger: press
+    cast_time: 1.0
+    do:
+      - self:
+          - resource: {resource: ammo, delta: +12}
+
+  frenzy:
+    name: Frenzy
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1500}
+    do:
+      - self:
+          - status: {status: hasted, duration: 6, strength: 0.5}
+          - status: {status: damage_boost, duration: 6, strength: 0.4}
+
+entities: {}

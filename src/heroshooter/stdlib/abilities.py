@@ -50,6 +50,8 @@ def in_use(hero, hdef, name, ab):
 def choose(world, hero, slot, name):
     """Change which option a slot uses (a wizard preparing spells). Allowed
     when the hero file's `loadout` rule says so. Returns True if it changed."""
+    if hasattr(world, "kernel"):            # a match in the Rust kernel: it decides
+        return world.choose(hero, slot, name)
     hdef = world.pack.heroes[hero.def_key]
     ab = hdef["abilities"].get(name)
     if ab is None or not ab.get("option") or ab["slot"] != slot or name in hdef["_inactive"]:

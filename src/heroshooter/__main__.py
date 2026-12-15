@@ -65,10 +65,34 @@ def cmd_sim(args):
     stats = Stats(world)
     match = world.state["match"]
     limit = args.seconds or float(pack.ruleset_cfg.get("match", {}).get("round_time", 300)) + 10
+    manager, spent = None, {}
+    if args.bots == "playbook":
+        from .bots import BotManager
+        manager = BotManager(world, seed=args.seed)
     t0 = time.perf_counter()
     while match["phase"] != "over" and world.time < limit:
+        if manager is not None:
+            manager.play()
+            for b in manager.bots.values():
+                if b.state:
+                    row = spent.setdefault(b.subrole, {})
+                    row[b.state] = row.get(b.state, 0) + 1
         world.step()
     wall = time.perf_counter() - t0
+    if manager is not None:
+        print("Bots: " + ", ".join(f"{hero} ({sub.replace('_', ' ')})" for _, hero, _, sub in manager.roster()))
+        if args.states:
+            for sub, row in sorted(spent.items()):
+                total = sum(row.values())
+                print(f"  {sub.replace('_', ' '):16} " + ", ".join(
+                    f"{name} {n * 100 // total}%" for name, n in sorted(row.items(), key=lambda kv: -kv[1])[:9]))
+            plays = [(b, play) for b in manager.bots.values() for play in b.plays]
+            cues = {}
+            for _, (_, _, why) in plays:
+                for cue in why:
+                    cues[cue] = cues.get(cue, 0) + 1
+            print(f"  chances taken    {len(plays)}" + (": " + ", ".join(
+                f"{c.replace('_', ' ')} {n}" for c, n in sorted(cues.items(), key=lambda kv: -kv[1])) if plays else ""))
     winner = match["winner"] or ("draw" if match["phase"] == "over" else "(stopped early)")
     print(f"Round: {match['time']:.0f}s played. Winner: {winner}. Scores: {match['scores']}")
     print(stats.table())
@@ -160,7 +184,7 @@ def _server(args, **more):
     pack = _load(args)
     player = None if args.watch else (args.hero or pack.build.get("player"))
     return Server(pack, seed=args.seed, player=player, record_to=None if args.no_record else REPLAYS, host=host,
-                  lobby=args.lobby, min_players=args.min_players, lag_ms=args.lag, **more)
+                  lobby=args.lobby, min_players=args.min_players, lag_ms=args.lag, bots=args.bots, **more)
 
 
 def cmd_serve(args):
@@ -327,6 +351,9 @@ def main(argv=None):
     p = sub.add_parser("sim", help="run a round with no window")
     common(p)
     p.add_argument("--seconds", type=float, help="stop after this many seconds")
+    p.add_argument("--bots", choices=["playbook", "kernel"], default="playbook",
+                   help="the bot library's state machines (the default) or the simple bot built into the kernel")
+    p.add_argument("--states", action="store_true", help="with the playbook bots: how long each sub-role spent in each state")
     p.add_argument("-v", "--verbose", action="store_true")
     p = sub.add_parser("check", help="check every hero file")
     common(p)
@@ -351,6 +378,9 @@ def main(argv=None):
         p.add_argument("--open", action="store_true",
                        help="accept views from other machines, not only this one")
         p.add_argument("--min-players", type=int, default=1, help="with --lobby: wait for this many players")
+        p.add_argument("--bots", choices=["playbook", "kernel"],
+                       help="who plays the heroes no player has: the bot library's state machines "
+                            "(playbook, the default) or the simple bot built into the kernel")
         p.add_argument("--lag", type=float, default=0.0,
                        help="hold every message back to imitate a slow connection (round trip, in ms)")
         p.add_argument("--port", type=int, default=47600)

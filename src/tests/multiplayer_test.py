@@ -53,7 +53,7 @@ def main():
     a, b = ada.state["you"], ben.state["you"]
     assert a["name"] == "Cinder" and b["id"] != a["id"]
     assert ada.hello["players"] == ben.hello["players"] and len(ada.hello["players"]) == 2
-    humans = {h.def_key: h.controller for h in server.session.world.heroes() if h.controller == "human"}
+    humans = dict(server.session.humans)          # hero id -> the player on it (bots are everyone else)
     assert set(humans) == {"cinder", ben.claim}
     cinder = server.session.heroes["cinder"]
     assert any(abs(v) > 0 for v in (cinder.input["move_z"],)) or cinder.input["buttons"], "Ada's input is not arriving"
@@ -64,7 +64,7 @@ def main():
     pump(cy, lambda p: p.hello is not None and p.state is not None)
     for p in (ada, ben):
         pump(p, lambda q: any("Cy joined" in n for n in q.notes))
-    assert server.session.heroes["ram"].controller == "human" and cy.state["you"]["name"] == "Ram"
+    assert "ram" in server.session.humans and cy.state["you"]["name"] == "Ram"
     assert cy.state["tick"] > 300, "the late joiner got a new round instead of the one in progress"
     print("join ok: Cy took over Ram part-way through, and the others were told")
 
@@ -73,7 +73,7 @@ def main():
     ben.close()
     for p in (ada, cy):
         pump(p, lambda q: any("Ben left" in n for n in q.notes))
-    assert server.session.heroes[ben_hero].controller == "bot"
+    assert ben_hero not in server.session.humans, "a bot took Ben's hero over"
     for p in (ada, cy):
         target = p.states + 200
         pump(p, lambda q: q.states >= target)
@@ -88,13 +88,17 @@ def main():
     files = sorted(replays.glob("*.rep"))
     assert files, "no replay was saved"
     replay = Replay(files[0])
-    assert sorted(replay.players) == sorted(["cinder", ben_hero, "ram"]), replay.players
+    # every hero's input is recorded (the bots play from outside the kernel, as players do);
+    # the header says which of them were people
+    assert sorted(replay.header["people"]) == sorted(["cinder", ben_hero, "ram"]), replay.header.get("people")
+    assert len(replay.players) == 12, replay.players
     world, drifted = run_headless(replay, pack)
     assert drifted is None, f"the replay went differently from tick {drifted}"
     print(f"replay ok: {replay.ticks} ticks (round had reached {ticks}), three players, {replay.size} bytes, identical when replayed")
 
     # --- after a round is decided, everyone goes back to the lobby and can go again; with a slow connection too
-    server = Server(pack, seed=4, port=0, lobby=True, min_players=2, lag_ms=120, exit_when_client_leaves=True, log=log.append)
+    server = Server(pack, seed=4, port=0, lobby=True, min_players=2, lag_ms=120, exit_when_client_leaves=True, log=log.append,
+                    scene=True)       # a scene: the test ends its round by hand
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     ada = ScriptedPlayer("127.0.0.1", server.port, name="Ada", hero="cinder", log=log.append)
@@ -121,7 +125,7 @@ def main():
     match = server.session.world.state["match"]
     match["scores"]["blue"] = pack.ruleset_cfg["match"]["score_to_win"]        # end the round now
     wait(lambda: server.rounds == 2 and ada.rounds >= 2 and ben.rounds >= 2, "the second round")
-    assert server.session.heroes["cinder"].controller == "human"
+    assert "cinder" in server.session.humans
     ada.close()
     ben.close()
     thread.join(timeout=5)

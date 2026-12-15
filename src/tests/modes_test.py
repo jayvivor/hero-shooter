@@ -17,7 +17,7 @@ from heroshooter.packs import create_world, load_build  # noqa: E402
 
 def make(build):
     pack = load_build(ROOT / "config" / "builds" / build)
-    world, _ = create_world(pack, seed=1)
+    world, _ = create_world(pack, seed=1, scene=True)
     world.state["match"]["phase"] = "playing"
     heroes = {h.def_key: h for h in world.heroes()}
     for h in heroes.values():                      # everyone out of the way

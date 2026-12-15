@@ -95,8 +95,17 @@ def pack_input(mx, mz, yaw, pitch, buttons):
     return (qx, qz, qy, qp, mask)
 
 
+def _kernel(hero):
+    """The Rust match a hero belongs to, or None for a hero of the Python prototype."""
+    return getattr(getattr(hero, "world", None), "kernel", None)
+
+
 def apply_packed(hero, packed):
     """Give a hero the input a packed record stands for."""
+    if _kernel(hero) is not None:
+        _kernel(hero).apply_packed(hero.id, tuple(packed))
+        hero.world._stale()
+        return
     qx, qz, qy, qp, mask = packed
     inp = hero.input
     inp["move_x"] = qx / 127.0
@@ -171,6 +180,10 @@ def remap_buttons(inputs, names):
 def take_control(hero, mode):
     """Hand a hero to a player ("human") or back to a bot. A player starts with
     nothing pressed, whatever the bot was doing a moment ago."""
+    if _kernel(hero) is not None:
+        _kernel(hero).take_control(hero.id, mode)
+        hero.world._stale()
+        return
     hero.controller = mode
     if mode == "human":
         hero.input["move_x"] = hero.input["move_z"] = 0.0
@@ -179,19 +192,26 @@ def take_control(hero, mode):
 
 # ------------------------------------------------------------- fingerprint
 def fingerprint(pack):
-    """A short hash of every file that decides how a match plays: the build,
-    the hero, ruleset and map files, and the kernel and standard library code.
-    Models and sounds are left out; they change how a match looks, not how it goes."""
+    """A short hash of everything that decides how a match plays: the build,
+    the hero, ruleset and map files, and the kernel's code (the Rust kernel's
+    source, as the built module reports it). Models and sounds are left out;
+    they change how a match looks, not how it goes."""
+    from .packs import kernel_name
     code = Path(__file__).resolve().parent
     files = [Path(pack.build_path)] if getattr(pack, "build_path", None) else []
-    for folder, patterns in ((pack.root / "heroes", ("*.yaml", "scripts/*.py")),
-                             (pack.root / "rulesets", ("**/*.yaml", "**/*.py")),
-                             (pack.root / "maps", ("**/*.yaml",)),
-                             (code / "kernel", ("*.py",)), (code / "stdlib", ("*.py",))):
+    folders = [(pack.root / "heroes", ("*.yaml", "scripts/*.py")),
+               (pack.root / "rulesets", ("**/*.yaml", "**/*.py")),
+               (pack.root / "maps", ("**/*.yaml",))]
+    digest = hashlib.sha256()
+    if kernel_name() == "python":           # the prototype: its own code decides
+        folders += [(code / "kernel", ("*.py",)), (code / "stdlib", ("*.py",))]
+        files.extend([code / "contracts.py", code / "packs.py"])
+    else:
+        import hskernel
+        digest.update(f"hskernel {hskernel.KERNEL}".encode())
+    for folder, patterns in folders:
         for pattern in patterns:
             files.extend(folder.glob(pattern))
-    files.extend([code / "contracts.py", code / "packs.py"])
-    digest = hashlib.sha256()
     for f in sorted(set(files), key=lambda p: p.as_posix()):
         if f.is_file():
             digest.update(f.name.encode())
@@ -201,6 +221,8 @@ def fingerprint(pack):
 
 def checksum(world):
     """A number that changes if anything important about the world differs."""
+    if hasattr(world, "kernel"):
+        return world.kernel.checksum()
     parts = [struct.pack("<I", world.tick)]
     for h in world.heroes():
         pool = h.state["res"].get("health") or {"value": 0.0}
@@ -215,12 +237,18 @@ class Recorder:
     """Collects one round as it is played."""
 
     def __init__(self, pack, seed, world):
+        if getattr(world, "scene", False):
+            raise ReplayError("a scene cannot be recorded: it can be changed by hand, "
+                              "and a replay only knows what the players pressed")
         self.pack, self.seed = pack, seed
         self.world = world
         self.inputs = {}                # hero id -> {tick: packed input}, only ticks where it changed
         self.last = {}
         self.control = []               # [tick, hero id, "human" or "bot"]
         self.choices = []               # [tick, hero id, slot, ability]: a slot's option was changed
+        # Heroes a person played at some point. None: every recorded hero was (the old meaning of
+        # `players`). A set: the rest were played by the bot library, which is recorded the same way.
+        self.people = None
         self.checks = []
         self.started = time.strftime("%Y-%m-%d %H:%M:%S")
         self.saved = None
@@ -260,8 +288,9 @@ class Recorder:
             "scores": match["scores"], "winner": match.get("winner"), "finished": match["phase"] == "over",
             "checks": self.checks, "final": checksum(world),
         }
-        body = json.dumps(header, separators=(",", ":")).encode() + b"\n"
-        body += b"".join(encode_inputs(self.inputs.get(hero_id, {})) for hero_id in players)
+        if self.people is not None:
+            header["people"] = sorted(self.people)
+            players = header["people"]          # the file is named for the people, not for the bots
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         stamp = self.started.replace(":", "").replace(" ", "_")
@@ -271,9 +300,24 @@ class Recorder:
         while path.exists():
             n += 1
             path = folder / f"{stamp}_{who}_{header['map']}_{n}.rep"
-        path.write_bytes(MAGIC + zlib.compress(body, 9))
+        write_file(path, header, self.inputs)
         self.saved = path
         return path
+
+
+def write_file(path, header, inputs):
+    """Write a replay file: the header, then the input records of each of its
+    `players`, in that order. The bytes are written by the Rust kernel."""
+    from .packs import kernel_name
+    players = list(header["players"])
+    if kernel_name() == "python":           # the prototype, with nothing else installed
+        body = json.dumps(header, separators=(",", ":"), default=dict).encode() + b"\n"
+        body += b"".join(encode_inputs(inputs.get(p) or {}) for p in players)
+        Path(path).write_bytes(MAGIC + zlib.compress(body, 9))
+        return
+    from .compat import module
+    module().replay_write(str(path), json.dumps(header, separators=(",", ":"), default=dict), players,
+                          {p: {int(t): tuple(v) for t, v in (inputs.get(p) or {}).items()} for p in players})
 
 
 def seats(world):
@@ -308,32 +352,54 @@ def save_seat_replay(path, *, build, fingerprint, seed, teams, inputs, ticks, ti
         "scores": scores, "winner": winner, "finished": finished,
         "checks": checks, "final": final,
     }
-    body = json.dumps(header, separators=(",", ":")).encode() + b"\n"
-    body += b"".join(encode_inputs(inputs[seat]) for seat in players)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(MAGIC + zlib.compress(body, 9))
+    write_file(path, header, inputs)
     return path
 
 
 # ---------------------------------------------------------------- playback
+def _read_in_python(path):
+    """What hskernel.replay_read returns, worked out here: for the Python
+    prototype when the Rust module is not installed."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ReplayError(f"cannot read {path}: {exc}")
+    if not raw.startswith(MAGIC):
+        raise ReplayError(f"{path} is not a replay file")
+    try:
+        body = zlib.decompress(raw[len(MAGIC):])
+        line, records = body.split(b"\n", 1)
+        h = json.loads(line)
+        wide = h.get("version") not in OLD_VERSIONS
+        names = h.get("buttons") if wide else list(OLD_BUTTONS)
+        players = [h["player"]] if h.get("version") == 1 and h.get("player") else list(h.get("players") or [])
+        inputs, unknown, at = {}, set(), 0
+        for p in players:
+            inputs[p], at = decode_inputs(records, at, wide)
+            unknown |= remap_buttons(inputs[p], names if isinstance(names, list) else [])
+    except (zlib.error, ValueError, struct.error) as exc:
+        raise ReplayError(f"{path} is damaged: {exc}")
+    return {"header": line.decode(), "inputs": inputs, "buttons": names, "unknown_buttons": sorted(unknown),
+            "size": len(raw)}
+
+
 class Replay:
     """A replay file, read back."""
 
     def __init__(self, path):
+        from .packs import kernel_name
         self.path = Path(path)
         try:
-            raw = self.path.read_bytes()
-        except OSError as exc:
-            raise ReplayError(f"cannot read {path}: {exc}")
-        if not raw.startswith(MAGIC):
-            raise ReplayError(f"{path} is not a replay file")
-        try:
-            body = zlib.decompress(raw[len(MAGIC):])
-            line, records = body.split(b"\n", 1)
-            self.header = json.loads(line)
-        except (zlib.error, ValueError) as exc:
-            raise ReplayError(f"{path} is damaged: {exc}")
+            if kernel_name() == "python":
+                read = _read_in_python(self.path)
+            else:
+                from .compat import module
+                read = module().replay_read(str(self.path))     # the Rust kernel reads the bytes
+        except ValueError as exc:
+            raise ReplayError(str(exc))
+        self.header = json.loads(read["header"])
         h = self.header
         version = h.get("version")
         if version not in OLD_VERSIONS + (VERSION, SEAT_VERSION):
@@ -347,17 +413,11 @@ class Replay:
         if not isinstance(names, list) or len(names) > 16:
             raise ReplayError(f"{path} is damaged: it does not say what its buttons are")
         self.buttons = names                        # what each bit meant in the file
-        self.unknown_buttons = set()                # pressed in the file, unknown to this program
+        self.unknown_buttons = set(read["unknown_buttons"])     # pressed in the file, unknown to this program
         self.players = list(h.get("players") or [])
-        self.inputs = {}                            # hero id (or seat) -> {tick: packed input}
+        # hero id (or seat) -> {tick: packed input}, the buttons already in BUTTON_BITS order
+        self.inputs = {p: read["inputs"].get(p, {}) for p in self.players}
         self.control = {}                           # tick -> [(hero id (or seat), "human" or "bot")]
-        try:
-            at = 0
-            for hero_id in self.players:
-                self.inputs[hero_id], at = decode_inputs(records, at, wide)
-                self.unknown_buttons |= remap_buttons(self.inputs[hero_id], names)
-        except struct.error as exc:
-            raise ReplayError(f"{path} is damaged: {exc}")
         for tick, hero_id, mode in h.get("control") or []:
             self.control.setdefault(tick, []).append((hero_id, mode))
         self.choices = {}                           # tick -> [(hero id (or seat), slot, ability)]
@@ -365,7 +425,7 @@ class Replay:
             self.choices.setdefault(tick, []).append((hero_id, slot, ability))
         self.checks = {tick: value for tick, value in self.header.get("checks", [])}
         self.ticks = int(self.header["ticks"])
-        self.size = len(raw)
+        self.size = read["size"]
 
     @property
     def seconds(self):

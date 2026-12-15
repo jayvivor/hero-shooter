@@ -33,7 +33,7 @@ def main():
             view.draw(1 / 30, 30.0, 0.5)
             pygame.display.flip()
 
-    world, hero = create_world(pack, seed=5, player="arso")
+    world, hero = create_world(pack, seed=5, player="arso", scene=True)
     audio = Audio(pack)                           # on a machine with no sound device this stays silent
     view = View(screen, world, hero, None, audio)
     frames(view, world, 300)                      # warmup, then play in first person
@@ -53,7 +53,7 @@ def main():
     frames(view, world, 200)
 
     pack = load_build(ROOT / "config" / "builds" / "default.yaml")     # the build whose heroes have models
-    world, hero = create_world(pack, seed=7, player="bolt")
+    world, hero = create_world(pack, seed=7, player="bolt", scene=True)
     view = View(screen, world, hero, "third_person", audio)
     frames(view, world, 400)
     if any(m is not None for m in view.models.values()):

@@ -197,6 +197,13 @@ cameras: [first_person, third_person, top_down]
 #                 this hero's file, joins this hero's team and is moved by this
 #                 hero's controls, while this hero stands still. Ends when the
 #                 form does (time, or its `health` broken)
+#               {ride: {offset: [0, 2.3, 0], hold: {damage_resist: 0.3}}}
+#                 whoever uses the ability climbs onto the ally it lands on:
+#                 carried at `offset` ([right, up, forward]), unable to walk,
+#                 still aiming, acting and able to be hit, with the `hold`
+#                 statuses for as long as it rides. Off by jumping, or when
+#                 either is defeated. Add `duration` beside `ride` to limit it
+#               {dismount: true}               the target gets off its carrier
 #   custom:     {name, ...}                    a rule the ruleset has by that name;
 #               ignored by rulesets that do not. The standard rules have
 #               {name: revive, radius, health}  and  {name: shared_heal, radius}
@@ -214,6 +221,11 @@ cameras: [first_person, third_person, top_down]
 #   airborne: true             looking_down: true          turning: true
 #   target_moving: true        target_sees_me: false
 #   has_mark: true             los_to_mark: false          target_is_mark: true
+#   ally_on_team: nib          that hero (or every hero in a list) is on this hero's team
+#   ally_near: 8               a living ally is within 8 m; or {hero: nib, range: 8}
+#   riding: true               this hero is riding another;  carrying: true  is being ridden
+# A condition asks about the hero doing the thing (and `target_...` about
+# what it is being done to), not about whoever an effect lands on.
 #
 # STATUSES this file assumes the ruleset provides: slowed, hasted, stunned,
 # rooted, burning, regenerating, damage_boost, damage_resist, invulnerable,
@@ -224,6 +236,11 @@ cameras: [first_person, third_person, top_down]
 # so: a `parried` event), marked (whoever marked it hurts it more), charmed
 # (treats the charmer as a friend), flying, blinded, deafened, inspired
 # (shots and swings wider) and mocked (narrower, or scattered).
+# A ruleset can also define a status in its own file with no code: what its
+# holder cannot do (`stops: [move, act]`) and whether being hurt ends it
+# (`breaks_on_damage: true`). It can put pools in front of health (armour,
+# shields, bonus health) and give every hero a pool. The showcase ruleset
+# (rulesets/showcase/ruleset.yaml) and its four heroes show each of these.
 abilities:
   basic_shot:
     name: Basic Shot
@@ -285,7 +302,12 @@ abilities:
 #   sensor         shape that notices who is inside, with on_enter / while_inside.
 #                  on_enter may be a list of rules, each with its own `affects`,
 #                  `when` and `effects`; `then: destroy` ends the entity
-#   veil           true = heroes inside its sensor cannot be seen by the other team
+#   veil           true = heroes inside its sensor cannot be seen by the other team;
+#                  {reveal_within: 4} = the same, but not from an enemy that close.
+#                  Attached to its owner with a small sensor, it is a cloak
+#   ends_on        [owner_acts], [owner_hurt] or both: it ends early when its
+#                  owner uses an ability, or takes damage
+#   visible_to     [allies] = only its own team's views are told it exists
 #   looks_like     owner = drawn exactly as the hero that made it (an illusion)
 #   parry_window   seconds after it appears in which a hit on it is parried
 #   noise          {sound, every}: a sound it keeps making

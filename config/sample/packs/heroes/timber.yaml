@@ -1,0 +1,113 @@
+# Timber: a showcase tank. Shows ARMOUR (a pool in front of health that takes
+# five points off every hit), giving allies BONUS HEALTH, an ALLY CONDITION,
+# and CARRYING a rider (see nib.yaml: Nib climbs on).
+schema: hero/1
+id: timber
+name: Timber
+role: tank
+tags: [showcase]
+
+tuned_for:
+  ruleset: showcase
+  health_range: [150, 800]
+
+resources:
+  health: {max: 400}
+  armor: {max: 150}                 # the showcase ruleset puts this in front of health
+  ult_charge: {max: 1800, start: 0}
+
+body:
+  shape: capsule
+  height: 2.4
+  radius: 0.6
+  eye_height: 2.1
+  mass: 160
+
+hit_shapes:
+  body: {shape: capsule, height: 2.1, radius: 0.58, at: [0, 1.05, 0]}
+  head: {shape: sphere, radius: 0.22, at: [0, 2.15, 0], tags: [critical]}
+
+movement:
+  walk_speed: 4.5
+  jump_height: 0.9
+  air_control: 0.3
+
+model:
+  file: timber.glb   # placeholder
+  animations: {idle: Idle, run: Run, jump: Jump, defeat: Defeat}
+cameras: [first_person, third_person]
+
+abilities:
+  branch_swipe:
+    name: Branch Swipe
+    slot: primary
+    trigger: hold
+    cooldown: 0.8
+    do:
+      - ray:
+          range: 4
+          radius: 0.6
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 50, tags: [melee]}
+
+  # BONUS HEALTH for everyone nearby. `overhealth` is a shared pool of the
+  # ruleset, so every hero can hold some. It takes damage first and fades.
+  bark_skin:
+    name: Bark Skin
+    slot: ability_1
+    trigger: press
+    cooldown: 12
+    do:
+      - burst:
+          radius: 8
+          at: self
+          affects: [allies, self]
+          on_hit:
+            - resource: {resource: overhealth, delta: +75}
+
+  # A TEAM-UP: while Nib is within eight metres, Timber slowly mends.
+  # `ally_on_team: nib` would ask only whether Nib is on the team at all.
+  deep_roots:
+    name: Deep Roots
+    slot: passive
+    trigger: {every: 1.0}
+    do:
+      - if:
+          when: {ally_near: {hero: nib, range: 8}}
+          do:
+            - self:
+                - resource: {resource: health, delta: +10}
+
+  # CARRYING: something only a hero with a rider can do.
+  shake_off:
+    name: Shake Off
+    slot: ability_2
+    trigger: press
+    cooldown: 4
+    do:
+      - if:
+          when: {carrying: true}
+          do:
+            - burst:
+                radius: 6
+                at: self
+                affects: [allies]
+                on_hit:
+                  - kit: {dismount: true}        # does nothing to an ally who is not riding
+
+  timberfall:
+    name: Timberfall
+    slot: ultimate
+    trigger: press
+    cost: {ult_charge: 1800}
+    do:
+      - burst:
+          radius: 7
+          at: self
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 120, tags: [melee]}
+            - status: {status: stunned, duration: 1.0}
+
+entities: {}
