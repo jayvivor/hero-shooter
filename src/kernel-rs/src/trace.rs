@@ -69,10 +69,18 @@ pub fn trace_tick(world: &World, out: &mut impl Write) -> std::io::Result<()> {
                     None => "-".to_string(),
                 };
                 let cds: Vec<String> = h.ab.iter().map(|a| bits(a.cd)).collect();
+                let form = match &h.form {
+                    Some(f) => format!("{}:{}", f.name, f.time.map(bits).unwrap_or_else(|| "-".into())),
+                    None => "-".to_string(),
+                };
                 writeln!(
                     out,
-                    "H {} p={} v={} yaw={} pitch={} g={} alive={} in={} {} {} {} b={} pools={} st={} seq={} cd={} think={} aim={}",
+                    "H {} def={} team={} form={} drv={} p={} v={} yaw={} pitch={} g={} alive={} in={} {} {} {} b={} pools={} st={} seq={} cd={} think={} aim={}",
                     e.id,
+                    world.hero_def(e).id,
+                    e.team.map(|t| world.pack.team_name(t)).unwrap_or("-"),
+                    form,
+                    h.driven_by.map(|d| d.to_string()).unwrap_or_else(|| "-".into()),
                     v3(e.pos),
                     v3(e.vel),
                     bits(e.yaw),

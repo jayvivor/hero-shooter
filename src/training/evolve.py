@@ -171,6 +171,11 @@ class Settings(Strict):
 
 
 WORKER = {}          # what each worker process keeps between matches
+# The buttons a network can press: the game's first seven (primary, secondary, ability_1, ability_2, ultimate,
+# reload, jump). The game has sixteen; the rest (melee, ability_3 to ability_8, crouch, interact) are left out so
+# that networks keep the shape they were trained with. To train heroes that use more, list more here (in the
+# game's order, with no gaps) and start a new run.
+BUTTONS = list(hs.BUTTONS[:7])
 ANGLE = math.pi / 32767.0     # the size of one step of yaw or pitch in a replay file
 CHECK_EVERY = 300             # ticks between the checksums a replay carries
 
@@ -523,7 +528,7 @@ def build_spec(cfg, packs, roster):
     resources = [name for name in columns if name + "_max" in col]
     cooldowns = [col[name] for name in columns if name.startswith("cd_")]
     statuses = [col[name] for name in columns if name.startswith("status_")]
-    actions = 4 + len(hs.BUTTONS)
+    actions = 4 + len(BUTTONS)
     hero_vec, thing_vec = int(net.hero_vector), int(net.thing_vector)
     kind_names = deployable_kinds(packs)
     thing_kinds = int(net.thing_kinds) or len(kind_names) + 1
@@ -1030,7 +1035,7 @@ def play_lobby(task, record=None):
     n = len(agents)
     memory = np.zeros((n, spec["memory"]), dtype=np.float32)
     last_action = np.zeros((n, spec["actions"]), dtype=np.float32)
-    bits = (1 << np.arange(len(hs.BUTTONS))).astype(np.float64)
+    bits = (1 << np.arange(len(BUTTONS))).astype(np.float64)
     step = int(cfg.match.decide_every)
     turn = float(cfg.senses.turn_speed) * step / spec["tick_rate"]
     max_seconds = cfg.match.max_seconds

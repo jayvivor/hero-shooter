@@ -196,6 +196,36 @@ def test_threads():
     print(f"threads ok: 8 matches ({ticks} ticks) one after another in {t1 - t0:.2f}s, on 4 threads in {t2 - t1:.2f}s, same results")
 
 
+def test_forms_and_options():
+    """The dnd build: forms are not heroes of their own, options can be prepared, and all sixteen buttons are there."""
+    pack = hs.load(ROOT / "config" / "builds" / "dnd.yaml")
+    ids = [h["id"] for h in pack.heroes]
+    assert len(ids) == 12 and not any("@" in i for i in ids), ids
+    druid = next(h for h in pack.heroes if h["id"] == "druid")
+    assert "bear" in druid["forms"], druid["forms"]
+    assert len(hs.BUTTONS) == 16 and hs.BUTTONS[:7] == ["primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump"]
+    assert hs.button_mask(["primary", "jump"]) == 65 and hs.button_mask(["interact"]) == 1 << 15
+    match = hs.Match(pack, seed=1, players="all")
+    wizard = next(h["number"] for h in match.heroes if h["hero"] == "wizard")
+    fighter = next(h["number"] for h in match.heroes if h["hero"] == "fighter")
+    assert match.hero(fighter)["form"] == "greatsword", "the fighter starts with a weapon in hand"
+    using = match.hero(wizard)["abilities"]
+    wizard_def = next(h for h in pack.heroes if h["id"] == "wizard")
+    other = next(a for a in wizard_def["abilities"] if a["option"] and a["slot"] == "primary" and a["key"] not in using)
+    assert match.choose(wizard, "primary", other["key"]) and other["key"] in match.hero(wizard)["abilities"]
+    assert not match.choose(wizard, "primary", "no_such_spell")
+    column = pack.hero_columns.index("hero")
+    before = match.observe()[:, column].copy()
+    for i in range(len(match.heroes)):
+        match.set_input(i, move_z=1.0, buttons=["melee", "ability_3", "secondary"])
+    match.step(900)
+    assert (match.observe()[:, column] == before).all(), "a hero in a form is still that hero"
+    # training drafts from the heroes of the build's own ruleset: the dnd heroes do not join the standard roster
+    standard = [h["id"] for h in hs.load(BUILD, all_heroes=True).heroes]
+    assert "wizard" not in standard and "bolt" in standard and len(standard) == 24, standard
+    print("forms ok: 12 dnd heroes with their forms, an option prepared, 16 buttons, and the standard roster is still 24 heroes")
+
+
 def test_mistakes_are_explained():
     pack = hs.load(BUILD)
     match = hs.Match(pack, seed=1, players=[2])
@@ -232,5 +262,6 @@ if __name__ == "__main__":
     test_observe()
     test_snapshot_restore_clone()
     test_threads()
+    test_forms_and_options()
     test_mistakes_are_explained()
     print("all hskernel tests passed")

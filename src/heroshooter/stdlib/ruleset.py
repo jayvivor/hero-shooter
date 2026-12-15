@@ -11,8 +11,11 @@ entity.state, so the kernel can snapshot and restore it.
 import math
 
 from ..contracts import Effect, submit
+from . import forms
 
 STATUS_TAG = "status"
+# What a silenced hero can still do: its plain attacks.
+PLAIN_SLOTS = ("primary", "melee", "reload")
 
 
 class Ruleset:
@@ -84,10 +87,74 @@ class Ruleset:
         return st["strength"] if st else 0.0
 
     def can_act(self, e):
-        return not self.has_status(e, "stunned")
+        return not (self.has_status(e, "stunned") or self.has_status(e, "channeling"))
 
     def can_move(self, e):
-        return not (self.has_status(e, "stunned") or self.has_status(e, "rooted"))
+        return not (self.has_status(e, "stunned") or self.has_status(e, "rooted") or self.has_status(e, "channeling"))
+
+    def can_use(self, e, slot):
+        """May this hero use the ability in this slot? `silenced` leaves only
+        plain attacks; `pacified` leaves nothing (but the hero can still move)."""
+        if self.has_status(e, "pacified"):
+            return False
+        return slot in PLAIN_SLOTS or not self.has_status(e, "silenced")
+
+    def aim_change(self, e):
+        """How a hero's statuses change its aim: (metres added to the width of
+        its shots, degrees of scatter added to them). `inspired` steadies,
+        `mocked` rattles; their strengths cancel."""
+        net = self.strength(e, "inspired") - self.strength(e, "mocked")
+        if net == 0.0:
+            return 0.0, 0.0
+        return (0.5 * net, 0.0) if net > 0 else (0.0, 5.0 * -net)
+
+    def swing_shape(self, e, shape):
+        """A melee shape, made larger by `inspired` and smaller by `mocked`."""
+        net = self.strength(e, "inspired") - self.strength(e, "mocked")
+        if net == 0.0:
+            return shape
+        k = max(0.25, 1.0 + net)
+        out = dict(shape)
+        if "size" in out:
+            out["size"] = tuple(v * k for v in out["size"])
+        if "radius" in out:
+            out["radius"] = out["radius"] * k
+        if "height" in out:
+            out["height"] = out["height"] * k
+        return out
+
+    def note_parry(self, world, hero, attacker):
+        """A hero turned something aside. Reported once per attacker per tick,
+        however many effects that one blow carried."""
+        seen = hero.state.get("parry_seen")
+        if seen is None or seen[0] != world.tick:
+            seen = hero.state["parry_seen"] = [world.tick]
+        if attacker in seen[1:]:
+            return
+        seen.append(attacker)
+        world.emit("parried", hero=hero.id, attacker=attacker)
+
+    def hidden_from(self, world, team):
+        """The heroes a team cannot see: those standing inside another team's
+        veil (an entity with `veil: true`). A view is not told about them and
+        a bot does not aim at them. A team that has a reveal sees everyone."""
+        if team in world.state["match"]["reveals"]:
+            return set()
+        hidden = set()
+        for e in world.things():
+            if e.team is None or e.team == team or not e.state.get("veil"):
+                continue
+            for hid in e.state["inside"]:
+                h = world.entities.get(hid)
+                if h is not None and h.kind == "hero" and h.team != team:
+                    hidden.add(hid)
+        return hidden
+
+    def perceives(self, world, viewer, target):
+        """Can this hero make out that one at all? (Walls are a separate question.)"""
+        if self.has_status(viewer, "blinded"):
+            return False
+        return target.id not in self.hidden_from(world, viewer.team)
 
     def move_speed_scale(self, e):
         k = 1.0
@@ -127,6 +194,11 @@ class Ruleset:
                     and not self.damage_cfg.get("friendly_fire", False)):
                 eff.cancel("friendly fire is off")
                 return
+            if inst is not None and inst.kind == "hero" and inst.id != target.id:
+                charm = inst.state["statuses"].get("charmed")
+                if charm is not None and charm["source"] == target.id:
+                    eff.cancel("charmed")
+                    return
             if eff.hit is not None and "critical" in eff.hit.tags and STATUS_TAG not in eff.tags:
                 eff.data["amount"] *= float(self.damage_cfg.get("critical_multiplier", 2.0))
                 eff.data["crit"] = True
@@ -134,11 +206,25 @@ class Ruleset:
     def target_modify(self, world, eff):
         """Step 4: the target's statuses can change the effect."""
         target = world.entities[eff.target]
+        if (target.kind == "hero" and eff.instigator != eff.target and eff.type in ("damage", "status", "move")
+                and STATUS_TAG not in eff.tags and self.has_status(target, "parrying")):
+            inst = world.entities.get(eff.instigator)
+            if inst is not None and inst.team != target.team:
+                eff.cancel("parried")
+                self.note_parry(world, target, eff.instigator)
+                return
         if eff.type == "damage":
             if self.has_status(target, "invulnerable"):
                 eff.cancel("invulnerable")
-            elif self.has_status(target, "damage_resist"):
+                return
+            if self.has_status(target, "damage_resist"):
                 eff.data["amount"] *= max(0.0, 1.0 - self.strength(target, "damage_resist"))
+            if self.has_status(target, "vulnerable"):
+                eff.data["amount"] *= 1.0 + self.strength(target, "vulnerable")
+            if target.kind == "hero" and STATUS_TAG not in eff.tags:
+                mark = target.state["statuses"].get("marked")
+                if mark is not None and mark["source"] == eff.instigator:
+                    eff.data["amount"] *= 1.0 + mark["strength"]
         elif eff.type == "move":
             if eff.instigator != eff.target and self.has_status(target, "unstoppable"):
                 eff.cancel("unstoppable")
@@ -158,6 +244,10 @@ class Ruleset:
             pool = self.pool(owner, absorb) if owner is not None else None
             if pool is None:
                 return {"blocked": True, "reason": "nothing to absorb into"}
+            window = float(target.state.get("parry_window", 0.0))
+            if window > 0 and target.state["age"] < window:     # raised just in time: a perfect parry
+                self.note_parry(world, owner, eff.instigator)
+                return {"blocked": True, "reason": "parried"}
             dealt = min(amount, pool["value"])
             pool["value"] -= dealt
             pool["since"] = 0.0
@@ -172,6 +262,8 @@ class Ruleset:
         pool["since"] = 0.0
         result = {"amount": dealt, "crit": bool(eff.data.get("crit"))}
         if pool["value"] <= 0:
+            if target.kind == "hero" and forms.breaks(world, target):
+                return result           # that was a form's health: the form is gone, the hero is not
             result["defeated"] = True
             if target.kind == "hero":
                 self.declare_defeat(world, target, eff.instigator, eff.ability)
@@ -198,6 +290,10 @@ class Ruleset:
         name = eff.data["status"]
         if statuses is None:
             return {"blocked": True, "reason": "target cannot hold statuses"}
+        if name == "all" and eff.data.get("remove"):
+            count = len(statuses)       # `status: all, remove: true`: everything goes, the good with the bad
+            statuses.clear()
+            return {"amount": float(count)}
         if name not in self.status_cfg:
             return {"blocked": True, "reason": f"unknown status {name}"}
         if eff.data.get("remove"):
@@ -235,8 +331,105 @@ class Ruleset:
         reveals[inst.team] = max(reveals.get(inst.team, 0.0), duration)
         return {"amount": duration}
 
-    # kit and custom effects have no meaning in the base ruleset, so apply()
-    # reports them as blocked. A ruleset pack adds apply_kit / apply_custom.
+    def apply_kit(self, world, eff, target):
+        """Changes to what a hero is and can do: its form, its cooldowns, who drives it.
+
+            kit: {form: bear}                  into a form of the target's own (`base` for none)
+            kit: {cycle: [sword, bow]}         the next form in the list after the current one
+            kit: {cooldown: {ability: x, set: 0}}     or `start: true` for its full cooldown
+            kit: {possess: beast, duration: 6} the instigator drives the target, in that form
+        """
+        if target.kind != "hero":
+            return {"blocked": True, "reason": "only heroes have kits"}
+        d = eff.data
+        if "form" in d:
+            return {"amount": 1.0 if forms.enter(world, target, d["form"], duration=d.get("duration")) else 0.0}
+        if "cycle" in d:
+            names = list(d["cycle"])
+            now = forms.form_name(world, target)
+            nxt = names[(names.index(now) + 1) % len(names)] if now in names else names[0]
+            return {"amount": 1.0 if forms.enter(world, target, nxt) else 0.0}
+        if "cooldown" in d:
+            c = d["cooldown"]
+            a = target.state["ab"].get(c.get("ability"))
+            ab = world.pack.heroes[target.def_key]["abilities"].get(c.get("ability"))
+            if a is None or ab is None:
+                return {"blocked": True, "reason": "no such ability"}
+            a["cd"] = float(ab.get("cooldown", 0.0)) if c.get("start") else float(c.get("set", 0.0))
+            return {"amount": a["cd"]}
+        if "possess" in d:
+            driver = world.entities.get(eff.instigator)
+            if driver is None or driver.kind != "hero" or not forms.possess(world, driver, target, d["possess"], d.get("duration")):
+                return {"blocked": True, "reason": "cannot be possessed"}
+            held = target.state["form"]["time"]
+            driver.state["statuses"]["channeling"] = {
+                "time": float(held) if held is not None else 3600.0, "strength": 1.0, "tick": 0.0,
+                "source": driver.id, "ability": eff.ability}
+            return {"amount": 1.0}
+        return {"blocked": True, "reason": "unknown kit change"}
+
+    def apply_custom(self, world, eff, target):
+        """`custom: {name: x, ...}`: effects with rules of their own. The two
+        here are available to every ruleset; a ruleset pack adds a method
+        named custom_<name> for each of its own."""
+        handler = getattr(self, "custom_" + str(eff.data.get("name")), None)
+        if handler is None:
+            return {"blocked": True, "reason": "not supported by this ruleset"}
+        return handler(world, eff, target)
+
+    def custom_revive(self, world, eff, target):
+        """Defeated allies of the target within `radius` of it stand up where
+        they fell, with `health` (a fraction) of their health."""
+        radius = float(eff.data.get("radius", 10.0))
+        part = float(eff.data.get("health", 0.5))
+        count = 0
+        for h in world.heroes():
+            if h.state.get("alive", True) or h.team != target.team:
+                continue
+            if math.hypot(h.pos[0] - target.pos[0], h.pos[2] - target.pos[2]) > radius:
+                continue
+            world.state["match"]["respawns"].pop(h.id, None)
+            pool = self.pool(h, "health")
+            pool["value"] = pool["max"] * part
+            h.state["alive"] = True
+            world.emit("respawned", hero=h.id, yaw=h.yaw)
+            count += 1
+        return {"amount": float(count)}
+
+    def custom_shared_heal(self, world, eff, target):
+        """Take the largest maximum health among the target and its living
+        allies within `radius`, and share that much healing between them.
+        Whatever one of them cannot use goes round again to the rest."""
+        radius = float(eff.data.get("radius", 8.0))
+        group = [h for h in world.heroes()
+                 if h.state.get("alive", True) and h.team == target.team and self.pool(h, "health") is not None
+                 and math.hypot(h.pos[0] - target.pos[0], h.pos[2] - target.pos[2]) <= radius]
+        if not group:
+            return {"amount": 0.0}
+        left = max(self.pool(h, "health")["max"] for h in group)
+        need = [self.pool(h, "health")["max"] - self.pool(h, "health")["value"] for h in group]
+        got = [0.0] * len(group)
+        wanting = [i for i in range(len(group)) if need[i] > 1e-9]
+        while wanting and left > 1e-9:
+            share = left / len(wanting)
+            still = []
+            for i in wanting:
+                give = min(share, need[i])
+                got[i] += give
+                need[i] -= give
+                left -= give
+                if need[i] > 1e-9:
+                    still.append(i)
+            if len(still) == len(wanting):
+                break                   # everyone took a full share: nothing is left over
+            wanting = still
+        total = 0.0
+        for i, h in enumerate(group):
+            if got[i] > 0:
+                submit(world, Effect(type="resource", source=eff.source, instigator=eff.instigator, target=h.id,
+                                     ability=eff.ability, tags=set(), data={"resource": "health", "delta": got[i]}))
+                total += got[i]
+        return {"amount": total}
 
     # ------------------------------------------------------------ per tick
     def tick(self, world):
@@ -256,6 +449,7 @@ class Ruleset:
             if m["reveals"][team] <= 0:
                 del m["reveals"][team]
         self.tick_resources(world, dt)
+        forms.tick(world, dt)
         self.tick_statuses(world, dt)
         self.tick_respawns(world, dt)
         self.tick_outside(world)
@@ -422,6 +616,10 @@ class Ruleset:
             return
         st = hero.state
         st["alive"] = False
+        mark = st["statuses"].get("marked")
+        if mark is not None:            # whoever marked this hero hears that the mark is gone
+            world.emit("mark_lost", hero=mark["source"], target=hero.id, reason="defeated")
+        forms.on_defeat(world, hero)
         st["statuses"] = {}
         st["seq"] = None
         st["swing"] = None

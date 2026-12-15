@@ -22,16 +22,22 @@ from collections import deque
 
 from ..kernel import vec
 from ..packs import create_world, load_sound_list
-from ..replay import Recorder, apply_packed, fingerprint, pack_input, take_control
+from ..replay import BUTTON_BITS, Recorder, apply_packed, fingerprint, pack_input, take_control
 from ..stats import Stats
+from ..stdlib import abilities as ability_rules
 from ..stdlib import bots
 from ..view.audio import Audio
 
 PROTOCOL = 2
 DEFAULT_PORT = 47600
-SLOT_ORDER = ["primary", "secondary", "ability_1", "ability_2", "ultimate"]
-KEYS = {"primary": "LMB", "secondary": "RMB", "ability_1": "SHIFT", "ability_2": "E", "ultimate": "Q", "reload": "R"}
-BUTTONS = {"primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump"}
+# The order abilities are shown in, and the key the Godot view binds each slot to.
+SLOT_ORDER = ["primary", "secondary", "melee", "ability_1", "ability_2", "ability_3", "ability_4", "ability_5",
+              "ability_6", "ability_7", "ability_8", "interact", "ultimate"]
+# what a view's keys are called on the ability bar (V is taken: it changes the camera)
+KEYS = {"primary": "LMB", "secondary": "RMB", "melee": "F", "ability_1": "SHIFT", "ability_2": "E", "ability_3": "C",
+        "ability_4": "X", "ability_5": "Z", "ability_6": "G", "ability_7": "T", "ability_8": "B", "interact": "Y",
+        "ultimate": "Q", "reload": "R"}
+BUTTONS = set(BUTTON_BITS)
 
 
 def r3(v):
@@ -95,7 +101,7 @@ class Session:
     def __init__(self, pack, seed, replay=None, record=True):
         self.pack = pack
         self.world, _ = create_world(pack, seed=seed)
-        self.heroes = {h.def_key: h for h in self.world.heroes()}      # hero id -> entity
+        self.heroes = {h.state["base_def"]: h for h in self.world.heroes()}      # hero id -> entity
         self.replay = replay
         self.replay_heroes = replay.heroes(self.world) if replay is not None else None      # a replay's own names for its players
         self.recorder = Recorder(pack, seed, self.world) if record and replay is None else None
@@ -160,6 +166,8 @@ class Session:
             scenery.append(entry)
         heroes = {}
         for hid, hdef in pack.heroes.items():
+            if hdef.get("form"):
+                continue                # a form of a hero, not a hero: it is listed under `forms` below
             abilities = {}
             for name, ab in hdef["abilities"].items():
                 abilities[name] = {"name": ab.get("name", name), "slot": ab["slot"], "animation": ab.get("animation")}
@@ -170,6 +178,10 @@ class Session:
                 "model": hdef.get("model"), "abilities": abilities,
                 "hit_shapes": hdef.get("hit_shapes") or {},      # drawn in place of a model that is missing
                 "clip_speed": self._clip_speeds(hdef),
+                # how each form of the hero should look: bigger or smaller, tinted, and its own hit shapes
+                "forms": {fname: {"name": f.get("name", fname), "scale": f.get("scale", 1.0), "color": f.get("color"),
+                                  "hit_shapes": f.get("hit_shapes")}
+                          for fname, f in (hdef.get("forms") or {}).items()},
             }
         sounds = {}
         baked = pack.root / "sounds" / "baked"
@@ -270,22 +282,35 @@ class Session:
                 events.append({"e": "respawned", "id": ev["hero"], "yaw": r3(ev["yaw"])})
             elif name == "objective":
                 events.append({"e": "objective", "text": ev["text"], "team": ev["team"], "big": bool(ev["big"])})
+            elif name == "cone":        # drawn as a wide shot, which is what the views know
+                out = {"e": "ray", "a": r3(ev["start"]), "b": r3(ev["end"]), "team": ev["team"],
+                       "good": bool(ev["helpful"]), "wide": True, "hero": ev["hero"]}
+                if self._ability(ev).get("look"):
+                    out["fx"] = self._ability(ev)["look"]
+                events.append(out)
+            elif name == "parried":
+                events.append({"e": "parried", "id": ev["hero"]})
+            elif name == "form_changed":
+                events.append({"e": "form", "id": ev["hero"], "form": ev["form"]})
 
         held = {e.owner: e.state.get("ability") for e in world.things() if e.state.get("held_slot")}
         heroes = []
         for h in world.heroes():
             alive = h.state.get("alive", True)
             entry = {
-                "id": h.id, "def": h.def_key, "name": h.name, "team": h.team,
+                "id": h.id, "def": h.state["base_def"], "name": h.name, "team": h.team,
                 "pos": r3(h.pos), "yaw": r3(h.yaw), "pitch": r3(h.pitch), "alive": alive,
                 "hp": r3(rs.fraction(h, "health")), "grounded": bool(h.grounded),
                 "speed": r3(math.hypot(h.vel[0], h.vel[2])),
                 "anim": h.animation, "anim_t": r3(h.animation_time), "held": held.get(h.id),
                 "status": sorted(h.state["statuses"]),
             }
+            form = h.state.get("form")
+            if form is not None:        # which form, and whose it is (another hero's, when polymorphed)
+                entry["form"] = [form["root"], form["name"]]
             sw = h.state.get("swing")
             if sw and alive:
-                body = world.pack.heroes[h.def_key]["abilities"][sw["ability"]]["do"][sw["index"]]["swing"]
+                body = ability_rules.swing_body(world.pack.heroes[h.def_key], sw)
                 shape = body["shape"]
                 entry["swing"] = {"at": r3(vec.local_to_world(h.pos, h.yaw, body.get("at", (0.0, 1.0, 1.0)))),
                                   "size": r3(shape["size"]) if shape["shape"] == "box" else None,
@@ -311,6 +336,26 @@ class Session:
             shared["board"] = [[r["name"], r["team"], r["elims"], r["deaths"], int(r["damage"]), int(r["healing"])]
                                for r in rows]
         head = json.dumps(shared, separators=(",", ":"))[:-1]
+        heads = {}
+
+        def head_for(me):
+            """The shared part as this view may see it. A blinded hero is told
+            about nobody but itself; a hero is not told about enemies hidden
+            inside another team's veil. Everyone else gets the same text."""
+            if me is None:
+                return head
+            blind = rs.has_status(me, "blinded")
+            which = ("blind", me.id) if blind else me.team
+            if which not in heads:
+                hidden = rs.hidden_from(world, me.team)
+                if blind:
+                    part = dict(shared, heroes=[h for h in heroes if h["id"] == me.id], things=[])
+                elif hidden:
+                    part = dict(shared, heroes=[h for h in heroes if h["id"] not in hidden])
+                else:
+                    part = None
+                heads[which] = head if part is None else json.dumps(part, separators=(",", ":"))[:-1]
+            return heads[which]
 
         out = {}
         for key, viewer in self.viewers.items():
@@ -329,7 +374,9 @@ class Session:
                 if me.team in match["reveals"]:
                     own["revealed"] = [h.id for h in world.heroes()
                                        if h.team != me.team and h.state.get("alive", True)]
-            out[key] = head + "," + json.dumps(own, separators=(",", ":"))[1:]
+                if rs.has_status(me, "deafened"):
+                    own["cues"] = []    # hears nothing
+            out[key] = head_for(me) + "," + json.dumps(own, separators=(",", ":"))[1:]
         return out
 
     def _ability(self, ev):
@@ -377,7 +424,12 @@ class Session:
             d["ball"] = max((e.body or {}).get("radius", 0.1), 0.12)
         if e.sensor:
             sd = e.sensor
-            d["sensor"] = {"radius": sd["radius"]} if sd["shape"] == "sphere" else {"size": r3(sd["size"])}
+            if sd["shape"] == "box":
+                d["sensor"] = {"size": r3(sd["size"])}
+            else:                       # a sphere, or an upright capsule (a column): `height` says which
+                d["sensor"] = {"radius": sd["radius"]}
+                if sd["shape"] == "capsule":
+                    d["sensor"]["height"] = sd.get("height", 2 * sd["radius"])
         if e.hit_shapes and not e.solid:
             hit = []
             for sd in e.hit_shapes.values():
@@ -387,6 +439,10 @@ class Session:
             d["hit"] = hit
         if e.attached_to is not None:
             d["on"] = e.attached_to
+        if edef.get("veil"):
+            d["veil"] = True            # a view draws it solid for the other team and see-through for its own
+        if edef.get("looks_like") == "owner":
+            d["clone"] = e.owner        # drawn as the hero that made it
         pool = e.state.get("res", {}).get("health")
         if pool and pool["value"] < pool["max"]:
             d["hp"] = r3(pool["value"] / pool["max"])
@@ -394,33 +450,71 @@ class Session:
 
     def _you(self, me, match, killer):
         rs = self.world.ruleset
-        hdef = self.world.pack.heroes[me.def_key]
+        world = self.world
+        # while this hero drives another (a polymorph), the view follows that one and shows its abilities
+        body = world.entities.get(me.state.get("driving")) or me
+        hdef = world.pack.heroes[body.def_key]
         pools = []
-        for name, pool in me.state["res"].items():
+        for name, pool in body.state["res"].items():
             pools.append([name, r3(pool["value"]), r3(pool["max"])])
-        slots = {ab["slot"]: (name, ab) for name, ab in hdef["abilities"].items()}
+        slots = {ab["slot"]: (name, ab) for name, ab in hdef["abilities"].items()
+                 if ability_rules.in_use(body, hdef, name, ab)}
         abilities = []
         for slot in SLOT_ORDER:
             if slot not in slots:
                 continue
             name, ab = slots[slot]
-            cd = me.state["ab"][name]["cd"]
+            cd = body.state["ab"][name]["cd"]
             cost = ab.get("cost") or {}
-            affordable = all(rs.resource(me, r) >= a for r, a in cost.items())
+            affordable = all(rs.resource(body, r) >= a for r, a in cost.items())
             entry = {"key": KEYS[slot], "name": ab.get("name", name), "cd": r3(cd),
-                     "of": float(ab.get("cooldown", 0.0)), "ready": cd <= 0 and affordable}
+                     "of": float(ab.get("cooldown", 0.0)), "ready": cd <= 0 and affordable and rs.can_use(body, slot)}
             if slot == "ultimate" and "ult_charge" in cost:
-                entry["ult"] = r3(rs.resource(me, "ult_charge") / cost["ult_charge"])
+                entry["ult"] = r3(rs.resource(body, "ult_charge") / cost["ult_charge"])
+            if ab.get("charge"):
+                entry["drawn"] = r3(body.state["ab"][name].get("charge", 0.0) / float(ab["charge"]["max"]))
             abilities.append(entry)
         alive = me.state.get("alive", True)
-        return {
+        you = {
             "id": me.id, "name": me.name, "team": me.team, "alive": alive, "pools": pools, "abilities": abilities,
             "status": [[n, r3(st["time"])] for n, st in me.state["statuses"].items()],
             "respawn": r3(match["respawns"].get(me.id, -1.0)) if not alive else 0.0,   # -1: not coming back
             "killer": killer,
         }
+        if body is not me:
+            you["view"] = body.id
+        if me.state.get("driven_by") is not None:
+            you["driven"] = True        # somebody else is moving this hero
+        if rs.has_status(me, "blinded"):
+            you["blind"] = True
+        form = body.state.get("form")
+        if form is not None:
+            you["form"] = [form["name"], r3(form["time"]) if form["time"] is not None else None]
+        # slots with options to pick between (a wizard's spells), and whether they can be changed right now
+        own = world.pack.heroes[me.def_key]
+        options = {}
+        for name, ab in own["abilities"].items():
+            if ab.get("option") and name not in own["_inactive"]:
+                options.setdefault(ab["slot"], []).append([name, ab.get("name", name)])
+        if options:
+            rule = own.get("loadout") or {}
+            open_now = (me.state["seq"] is None and ability_rules.holds(world, me, None, rule.get("when"))) if alive \
+                else bool(rule.get("while_defeated", True))
+            you["loadout"] = {"open": open_now,
+                              "slots": [{"slot": slot, "key": KEYS.get(slot, ""), "picked": me.state["loadout"].get(slot),
+                                         "options": options[slot]} for slot in SLOT_ORDER if slot in options]}
+        return you
 
     # ------------------------------------------------------------- input
+    def apply_choice(self, hero_id, msg):
+        """A player picks which option one of their hero's slots uses."""
+        hero = self.heroes.get(hero_id)
+        if hero is None or self.replay is not None or hero.controller != "human":
+            return
+        slot, name = str(msg.get("slot", "")), str(msg.get("ability", ""))
+        if ability_rules.choose(self.world, hero, slot, name) and self.recorder is not None:
+            self.recorder.note_choice(hero_id, slot, name)
+
     def apply_input(self, hero_id, msg):
         hero = self.heroes.get(hero_id)
         if hero is None or self.replay is not None or hero.controller != "human":
@@ -702,6 +796,9 @@ class Server:
         if kind == "input":
             if session is not None and client.in_match and client.claim:
                 session.apply_input(client.claim, msg)
+        elif kind == "choose":
+            if session is not None and client.in_match and client.claim:
+                session.apply_choice(client.claim, msg)
         elif kind == "name":
             name = str(msg.get("name", "")).strip()[:16] or client.name
             taken = {c.name for c in self.clients.values() if c is not client}

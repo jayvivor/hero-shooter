@@ -5,6 +5,7 @@
 //! hero's `movement` block and the ruleset's `movement` defaults.
 use crate::contracts::{Effect, Outcome};
 use crate::defs::{MoveDef, MoveKind, Slot};
+use crate::forms::input_of;
 use crate::physics;
 use crate::ruleset;
 use crate::vecm::{self, hypot, pymax, pymin};
@@ -12,16 +13,25 @@ use crate::world::{Event, Forced, Phase, World};
 
 /// Seconds after a push during which ground friction is off.
 const LAUNCH_TIME: f64 = 0.25;
+/// How far above where it last stood a flying hero can rise, and a climbing one can climb,
+/// unless its movement says otherwise (`fly_height`, `climb_height`).
+const FLY_HEIGHT: f64 = 10.0;
+const CLIMB_HEIGHT: f64 = 8.0;
 
 /// Heroes look where their controller points, before anything else acts.
 pub fn aim_system(world: &mut World) {
+    let dt = world.dt;
     for id in world.hero_ids() {
-        let e = world.ent_mut(id).unwrap();
         let (alive, yaw, pitch) = {
+            let e = &world.entities[&id];
             let h = e.h();
-            (h.alive, h.input.yaw, h.input.pitch)
+            let inp = input_of(world, e);
+            (h.alive && h.driving.is_none(), inp.yaw, inp.pitch)
         };
         if alive {
+            let e = world.ent_mut(id).unwrap();
+            // how fast the hero is turning, for abilities that ask (`when: {turning: true}`)
+            e.h_mut().turn_rate = vecm::angle_diff(yaw, e.yaw) / dt;
             e.yaw = yaw;
             e.pitch = pitch;
         }
@@ -37,18 +47,29 @@ pub fn walker_system(world: &mut World) {
     let playing = world.m.phase == Phase::Playing;
     let mut alive = Vec::new();
     for id in world.hero_ids() {
-        let mut jumped = false;
+        let mut jumped = 0;
+        if !world.entities[&id].h().alive {
+            continue;
+        }
+        let inp = input_of(world, &world.entities[&id]);
         let (vx, vy, vz, radius, height, was_grounded) = {
             let e = world.ent_mut(id).unwrap();
-            if !e.h().alive {
-                continue;
-            }
             alive.push(id);
             let [mut vx, mut vy, mut vz] = e.vel;
             let can_move = playing && ruleset::can_move(e);
             let speed_scale = ruleset::move_speed_scale(e);
-            let yaw = e.yaw;
+            let flying = ruleset::has_status(e, "flying");
+            let (yaw, pitch, y) = (e.yaw, e.pitch, e.pos[1]);
             let h = e.h_mut();
+            if flying || h.movement.wall_climb.is_some() {
+                // how high flight and climbing may go is counted from where the hero last stood
+                // (the edges of a map are walls with no top, and a flier could otherwise leave the fight)
+                if h.grounded || h.stood_y.is_none() {
+                    h.stood_y = Some(y);
+                }
+            } else {
+                h.stood_y = None;
+            }
             if let Some(forced) = h.forced.as_mut() {
                 // a pull or similar: the hero is carried, input is ignored
                 [vx, vy, vz] = forced.vel;
@@ -59,10 +80,38 @@ pub fn walker_system(world: &mut World) {
                     vz *= 0.2;
                     vy = pymin(vy, 2.0);
                 }
+            } else if flying {
+                // free flight: forward is where the hero looks, jump rises, crouch sinks, no gravity
+                let (mut wx, mut wy, mut wz) = (0.0, 0.0, 0.0);
+                if can_move {
+                    let (mut mx, mut mz) = (inp.move_x, inp.move_z);
+                    let n = hypot(mx, mz);
+                    if n > 1.0 {
+                        mx /= n;
+                        mz /= n;
+                    }
+                    let f = vecm::forward(yaw, pitch);
+                    let (s, c) = (yaw.sin(), yaw.cos());
+                    wx = mx * c + mz * f[0];
+                    wy = mz * f[1];
+                    wz = -mx * s + mz * f[2];
+                    if inp.has(Slot::Jump) {
+                        wy += 1.0;
+                    }
+                    if inp.has(Slot::Crouch) {
+                        wy -= 1.0;
+                    }
+                }
+                let speed = h.movement.walk_speed * h.movement.fly_speed.unwrap_or(1.0) * speed_scale;
+                let k = pymin(1.0, accel * dt);
+                (vx, vy, vz) = (vx + (wx * speed - vx) * k, vy + (wy * speed - vy) * k, vz + (wz * speed - vz) * k);
+                if vy > 0.0 && y - h.stood_y.unwrap() >= h.movement.fly_height.unwrap_or(FLY_HEIGHT) {
+                    vy = 0.0;
+                }
             } else {
                 let (mut wish_x, mut wish_z) = (0.0, 0.0);
                 if can_move {
-                    let (mut mx, mut mz) = (h.input.move_x, h.input.move_z);
+                    let (mut mx, mut mz) = (inp.move_x, inp.move_z);
                     let n = hypot(mx, mz);
                     if n > 1.0 {
                         mx /= n;
@@ -88,22 +137,42 @@ pub fn walker_system(world: &mut World) {
                         }
                     }
                     (vx, vz) = accelerate(vx, vz, wish_x, wish_z, speed, accel, dt);
-                    if can_move && h.input.has(Slot::Jump) {
+                    if can_move && inp.has(Slot::Jump) {
                         vy = (2.0 * g * h.movement.jump_height).sqrt();
                         h.grounded = false;
-                        jumped = true;
+                        jumped += 1;
+                    }
+                    if h.movement.air_jumps.is_some() {
+                        h.air_jumps = 0;
                     }
                 } else {
                     let air = accel * h.movement.air_control.unwrap_or(rules.air_control);
                     (vx, vz) = accelerate(vx, vz, wish_x, wish_z, speed, air, dt);
+                    if let Some(allowed) = h.movement.air_jumps {
+                        if can_move && inp.has(Slot::Jump) && !h.jump_held && h.air_jumps < allowed {
+                            h.air_jumps += 1; // a second jump, off nothing
+                            vy = (2.0 * g * h.movement.jump_height).sqrt();
+                            jumped += 1;
+                        }
+                    }
                 }
                 vy -= g * dt;
+                let climb = h.movement.wall_climb.unwrap_or(0.0);
+                let room = climb > 0.0 && y - h.stood_y.unwrap_or(y) < h.movement.climb_height.unwrap_or(CLIMB_HEIGHT);
+                if let (true, Some(wall_n)) = (room && can_move && (wish_x != 0.0 || wish_z != 0.0), h.at_wall) {
+                    if wish_x * wall_n.0 + wish_z * wall_n.1 < -0.3 {
+                        vy = climb; // pushing into the wall: go up it
+                    }
+                }
+            }
+            if h.movement.air_jumps.is_some() {
+                h.jump_held = inp.has(Slot::Jump);
             }
             let was_grounded = h.grounded;
             let body = e.body.as_ref().unwrap();
             (vx, vy, vz, body.radius.unwrap(), body.height.unwrap(), was_grounded)
         };
-        if jumped {
+        for _ in 0..jumped {
             world.emit(Event::Jumped { hero: id });
         }
         let (mut vx, mut vy, mut vz) = (vx, vy, vz);
@@ -119,6 +188,12 @@ pub fn walker_system(world: &mut World) {
             if into < 0.0 {
                 vx -= wall[0] * into;
                 vz -= wall[2] * into;
+            }
+        }
+        {
+            let h = world.ent_mut(id).unwrap().h_mut();
+            if h.movement.wall_climb.is_some() {
+                h.at_wall = wall.map(|w| (w[0], w[2]));
             }
         }
         if grounded && !was_grounded {

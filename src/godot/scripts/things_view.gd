@@ -27,6 +27,9 @@ const LOOKS := {
 }
 
 var pack_root := ""
+var my_team := ""           # the team this view plays for ("" when watching): decides how a veil is drawn
+var hero_states := {}       # hero id -> its latest state, and
+var hero_infos := {}        # hero file id -> its entry from `hello`: for a thing drawn as the hero that made it
 var things := {}            # id -> {node: Node3D, to: Vector3, from: Vector3, yaw: float}
 var fx: Array = []          # [{node, t, life, kind, radius}]
 var swings := {}            # hero id -> MeshInstance3D
@@ -201,6 +204,14 @@ func _build_thing(d: Dictionary) -> Node3D:
 	var color := _color_for(d)
 	var team_col := HeroView.team_color(str(d.get("team", "")))
 	var look := str(d.get("fx", ""))
+	if d.get("clone") != null and hero_states.has(int(d["clone"])):
+		# an illusion of the hero that made it: drawn exactly as that hero is, name and health bar included
+		var owner_state: Dictionary = hero_states[int(d["clone"])]
+		var copy := HeroView.new()
+		node.add_child(copy)
+		copy.setup(-1, hero_infos.get(str(owner_state["def"]), {}), str(owner_state["team"]), str(owner_state["name"]), pack_root)
+		node.set_meta("clone", copy)
+		return node
 	var has_model := _add_models(node, d, team_col) > 0
 	if has_model:
 		pass                                           # the model stands in for the plain shape
@@ -266,6 +277,24 @@ func _build_thing(d: Dictionary) -> Node3D:
 			var bm := BoxMesh.new()
 			bm.size = Vector3(size[0], size[1], size[2])
 			node.add_child(_shape(bm, _mat(zone_col, 0.1 if LOOKS.has(look) else 0.28), Vector3(0, size[1] / 2.0, 0)))
+	if bool(d.get("veil", false)) and d.has("sensor") and (d["sensor"] as Dictionary).has("radius"):
+		# a cloud nobody outside can see into: its own team sees through it, everyone else sees a dark ball
+		var r := float(d["sensor"]["radius"])
+		var mine := my_team != "" and str(d.get("team", "")) == my_team
+		var veil_col: Color = (LOOKS[look]["to"] as Color).darkened(0.5) if LOOKS.has(look) else Color8(26, 14, 40)
+		var veil_mat := _mat(Color(veil_col.r, veil_col.g, veil_col.b), 0.2 if mine or my_team == "" else 0.97)
+		if (d["sensor"] as Dictionary).has("height"):      # a column
+			var tall := float(d["sensor"]["height"])
+			var cm := CylinderMesh.new()
+			cm.top_radius = r
+			cm.bottom_radius = r
+			cm.height = tall
+			node.add_child(_shape(cm, veil_mat, Vector3(0, tall / 2.0, 0)))
+		else:
+			var vm := SphereMesh.new()
+			vm.radius = r
+			vm.height = r * 2.0
+			node.add_child(_shape(vm, veil_mat, Vector3(0, 0.1, 0)))
 	if d.has("hit") and not d.has("box") and not has_model:   # something you can shoot that is not a wall (a held shield)
 		for h in d["hit"]:
 			var at: Array = h["at"]
@@ -306,6 +335,10 @@ func apply_state(list: Array) -> void:
 			things[id] = {"node": node, "from": pos, "to": pos, "blend": 1.0}
 		var t: Dictionary = things[id]
 		var n: Node3D = t["node"]
+		if n.has_meta("clone"):                        # an illusion walks when it moves and stands when it does not
+			var copy: HeroView = n.get_meta("clone")
+			var moving := pos.distance_to(t["to"]) > 0.02
+			copy._play(str(copy.slots.get("run", "Running_A")) if moving else str(copy.slots.get("idle", "Idle")), 0.15, 1.0)
 		t["from"] = n.position
 		t["to"] = pos
 		t["blend"] = 0.0

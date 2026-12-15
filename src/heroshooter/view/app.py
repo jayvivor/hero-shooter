@@ -12,6 +12,7 @@ import pygame
 from ..kernel import vec
 from ..stats import Stats
 from ..stdlib import bots
+from ..stdlib.abilities import swing_body
 from .audio import Audio
 from .hud import BAD, DIM, GOLD, GOOD, WHITE, Hud, team_color
 from .render3d import Renderer
@@ -27,7 +28,10 @@ STATUS_RING = {"burning": (255, 140, 40), "slowed": (110, 170, 255), "stunned": 
                "rooted": (150, 110, 70), "regenerating": (90, 220, 130), "invulnerable": (255, 255, 255),
                "damage_boost": (255, 90, 200), "damage_resist": (150, 200, 230), "hasted": (160, 255, 200),
                "unstoppable": (230, 180, 90)}
-HELP_PLAY = "WASD move   mouse aim   LMB RMB SHIFT E Q abilities   R reload   SPACE jump   V camera   H hit shapes   N sound   TAB scores   ESC quit"
+HELP_PLAY = "WASD move   mouse aim   LMB RMB F SHIFT E C Q abilities   R reload   SPACE jump   CTRL down   V camera   H hit shapes   N sound   TAB scores   ESC quit"
+# the buttons beyond the first seven, and their keys (the same as the Godot view's)
+MORE_KEYS = ((pygame.K_f, "melee"), (pygame.K_c, "ability_3"), (pygame.K_x, "ability_4"), (pygame.K_z, "ability_5"),
+             (pygame.K_g, "ability_6"), (pygame.K_t, "ability_7"), (pygame.K_b, "ability_8"), (pygame.K_y, "interact"))
 HELP_WATCH = "V overview / follow   LEFT RIGHT switch hero   H hit shapes   N sound   TAB scores   ESC quit"
 
 
@@ -136,6 +140,11 @@ class View:
             buttons.append("reload")
         if keys[pygame.K_SPACE]:
             buttons.append("jump")
+        if keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]:
+            buttons.append("crouch")
+        for key, slot in MORE_KEYS:
+            if keys[key]:
+                buttons.append(slot)
         inp = hero.input
         inp["move_x"], inp["move_z"] = move_x, move_z
         inp["yaw"], inp["pitch"] = self.yaw, self.pitch
@@ -217,7 +226,7 @@ class View:
         """The baked model for a hero, if there is one and numpy is available."""
         if model_draw is None or self.show_shapes:
             return None
-        key = e.def_key
+        key = e.state.get("base_def", e.def_key)        # a hero in another form keeps its own model here
         if key not in self.models:
             path = self.world.pack.root / "heroes" / "models" / "baked" / f"{key}.npz"
             try:
@@ -347,7 +356,7 @@ class View:
             drawn = True
         if e.sensor:
             sd = e.sensor
-            if sd["shape"] == "sphere":
+            if sd["shape"] in ("sphere", "capsule"):
                 r.ring((x, y + 0.06, z), sd["radius"], col, 3)
                 r.ring((x, y + 0.06, z), sd["radius"] * (0.55 + 0.4 * ((self.world.time * 0.8) % 1.0)), col, 1)
             elif sd["shape"] == "box":
@@ -405,7 +414,7 @@ class View:
             sw = h.state.get("swing")
             if not sw or not h.state.get("alive", True):
                 continue
-            body = self.world.pack.heroes[h.def_key]["abilities"][sw["ability"]]["do"][sw["index"]]["swing"]
+            body = swing_body(self.world.pack.heroes[h.def_key], sw)
             cx, cy, cz = vec.local_to_world(h.pos, h.yaw, body.get("at", (0.0, 1.0, 1.0)))
             sh = body["shape"]
             if sh["shape"] == "box":

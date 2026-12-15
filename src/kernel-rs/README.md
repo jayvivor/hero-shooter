@@ -40,7 +40,16 @@ stops at the first difference and prints it. `--all` covers every game mode
 match, a build with tweaks, matches with players joining and leaving
 (recorded in Python, replayed in both), and short-rule versions of capture
 the flag and king of the hill that reach overtime, sudden death, the hard
-limit and a flag going home.
+limit and a flag going home. It also covers the dnd build: rounds of bots,
+and rounds in the open arena with all twelve heroes played by made-up players
+who press all sixteen buttons, keep preparing other spells and have their
+ultimates nearly free, so that forms, a polymorph, veils, illusions, summons,
+parries and a revive all come up. Each of those runs lists what did.
+
+    python src/kernel-rs/tools/parity.py --build config/builds/dnd.yaml --map arena \
+        --cheap-ultimates --players --play wizard,druid,warlock,barbarian
+
+does the same for one build and the heroes you name.
 
     cargo test --release --manifest-path src/kernel-rs/Cargo.toml
 
@@ -56,7 +65,9 @@ runs the tests that need no Python, including snapshot and restore mid-round.
     src/contracts.rs  the effect envelope and its six-step path
     src/ruleset.rs    resources, statuses, damage, defeat, respawn, scoring
     src/effects.rs    effect lists into effect requests
-    src/abilities.rs  triggers, costs, cooldowns, steps, swings, passives
+    src/conditions.rs the `when:` questions an ability, an effect or a loadout can ask
+    src/forms.rs      a hero's forms, and one hero moving another
+    src/abilities.rs  triggers, costs, cooldowns, charge, options, steps, swings, passives
     src/things.rs     projectiles, zones, barriers, walls
     src/walker.rs     walking, jumping, pushes and pulls
     src/nav.rs        the walkability grid and path finding
@@ -94,6 +105,14 @@ runs the tests that need no Python, including snapshot and restore mid-round.
   open; it now has to be answered for two languages.
 - **YAML.** Python reads a bare `yes`, `no`, `on` or `off` as true or false;
   this loader reads them as text. No file in `packs` or `builds` uses them.
+- **Which heroes `all_heroes` loads.** Hero files for different rulesets share
+  one folder. Loading "every hero" (the Python module's `load(...,
+  all_heroes=True)`, which training drafts from) means every hero tuned for
+  the build's ruleset, or for the nearest ruleset it extends that any hero
+  names. A build's own teams may still name any hero.
+- **What only views use.** The Python kernel also emits a `cone` event and a
+  deployable's `noise`, for drawing and sound. Nothing in the game reads
+  them, and they are not here.
 - **Removed targets.** When one effect in a list removes the thing the list
   was aimed at, Python carries on with the remaining effects against the
   removed object, and this kernel skips them. No compared round was affected:

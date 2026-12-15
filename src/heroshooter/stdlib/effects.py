@@ -1,6 +1,7 @@
 """Turning the effect lists in a hero file into Effect requests."""
 from ..contracts import Effect, submit
 from ..kernel import vec
+from .conditions import holds, mark_of
 
 HELPFUL_STATUSES = {"regenerating", "damage_boost", "damage_resist", "invulnerable", "hasted", "unstoppable"}
 
@@ -17,6 +18,11 @@ def relation(a, b):
         return "self"
     if a.team is None or b.team is None:
         return "neutral"
+    if a.team != b.team and a.kind == "hero":
+        # a charmed hero treats the one who charmed it as a friend
+        charm = a.state["statuses"].get("charmed")
+        if charm is not None and charm["source"] == b.id:
+            return "allies"
     return "allies" if a.team == b.team else "enemies"
 
 
@@ -63,9 +69,22 @@ def all_effect_lists(body):
     return out
 
 
-def apply_effects(world, ctx, effects, target, hit=None, scale=1.0, origin=None):
+def aim_spot(world, hero, max_range, room):
+    """Where a hero looking this way could stand: the ground under the point
+    it aims at, kept `room` back from whatever the aim runs into."""
+    o = hero.eye()
+    d = vec.forward(hero.yaw, hero.pitch)
+    t, _ = world.raycast_solids(o, d, max_range)
+    t = max_range if t is None else max(t - room, 0.0)
+    p = vec.add(o, vec.scale(d, t))
+    return (p[0], world.ground_below(p), p[2])
+
+
+def apply_effects(world, ctx, effects, target, hit=None, scale=1.0, origin=None, scale_all=False):
     """Request each effect in the list. `target` is the default target; an
-    effect can redirect itself with `to: self | owner | attached`."""
+    effect can redirect itself with `to: self | owner | attached | attacker |
+    mark`, and can carry a `when:` condition. `scale` multiplies damage (and
+    health changes too, with `scale_all`)."""
     hero = world.entities.get(ctx["hero"])
     results = []
     for it in effects:
@@ -73,6 +92,9 @@ def apply_effects(world, ctx, effects, target, hit=None, scale=1.0, origin=None)
         data = dict(data)
         to = data.pop("to", None)
         tags = set(data.pop("tags", ()))
+        when = data.pop("when", None)
+        if when and (hero is None or not holds(world, hero, target, when)):
+            continue
         tid = target.id if target is not None else None
         if to == "self":
             tid = ctx["hero"]
@@ -82,11 +104,22 @@ def apply_effects(world, ctx, effects, target, hit=None, scale=1.0, origin=None)
         elif to == "attached":
             src = world.entities.get(ctx["source"])
             tid = src.attached_to if src is not None else None
+        elif to == "attacker":
+            tid = (ctx.get("event") or {}).get("attacker")
+        elif to == "mark":
+            marked = mark_of(world, hero) if hero is not None else None
+            tid = marked.id if marked is not None else None
         if tid is None or tid not in world.entities:
             continue
         if kind == "damage":
             data["amount"] = data["amount"] * scale
+        elif kind == "resource" and scale_all:
+            data["delta"] = data["delta"] * scale
         elif kind == "move":
+            if data.get("point") == "aim" and hero is not None:     # a teleport to where the hero is looking
+                mover = world.entities[tid]
+                room = (mover.body or {}).get("radius", 0.4) + 0.1
+                data["to_point"] = aim_spot(world, hero, float(data.get("range", 12.0)), room)
             src = world.entities.get(ctx["source"])
             if origin is not None:
                 data["origin"] = origin

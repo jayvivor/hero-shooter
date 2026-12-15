@@ -3,6 +3,8 @@ import math
 
 import pygame
 
+from ..stdlib.abilities import in_use
+
 WHITE = (240, 240, 240)
 DIM = (170, 175, 185)
 DARK = (18, 20, 26)
@@ -11,9 +13,11 @@ BAD = (240, 96, 84)
 GOLD = (250, 204, 96)
 TEAM_COLORS = {"blue": (84, 142, 255), "red": (255, 98, 84)}
 SPARE_COLORS = [(110, 210, 150), (230, 190, 90), (190, 120, 230), (120, 210, 220)]
-KEYS = {"primary": "LMB", "secondary": "RMB", "ability_1": "SHIFT", "ability_2": "E",
+KEYS = {"primary": "LMB", "secondary": "RMB", "melee": "F", "ability_1": "SHIFT", "ability_2": "E", "ability_3": "C",
+        "ability_4": "X", "ability_5": "Z", "ability_6": "G", "ability_7": "T", "ability_8": "B", "interact": "Y",
         "ultimate": "Q", "reload": "R"}
-SLOT_ORDER = ["primary", "secondary", "ability_1", "ability_2", "ultimate"]
+SLOT_ORDER = ["primary", "secondary", "melee", "ability_1", "ability_2", "ability_3", "ability_4", "ability_5",
+              "ability_6", "ability_7", "ability_8", "interact", "ultimate"]
 
 
 def team_color(team):
@@ -143,9 +147,12 @@ class Hud:
     def abilities(self, world, me):
         rs = world.ruleset
         hdef = world.pack.heroes[me.def_key]
-        slots = {ab["slot"]: (name, ab) for name, ab in hdef["abilities"].items()}
+        # the abilities this hero has right now: its form's, and for a slot with options the one picked
+        slots = {ab["slot"]: (name, ab) for name, ab in hdef["abilities"].items() if in_use(me, hdef, name, ab)}
         shown = [s for s in SLOT_ORDER if s in slots]
         bw, bh, gap = 124, 56, 8
+        if len(shown) * (bw + gap) > self.w - 40:                 # many abilities: narrower boxes
+            bw = max(84, (self.w - 40) // len(shown) - gap)
         total = len(shown) * bw + (len(shown) - 1) * gap
         x = (self.w - total) // 2
         y = self.h - bh - 14
@@ -166,8 +173,9 @@ class Hud:
             pygame.draw.rect(self.screen, WHITE if ready else (70, 74, 84), (x, y, bw, bh), 2 if ready else 1)
             self.text(KEYS[slot], 16, GOLD if ready else DIM, x + 6, y + 5)
             label = ab.get("name", name)
-            if len(label) > 15:
-                label = label[:14] + "."
+            most = 15 if bw >= 124 else max(6, bw // 9)
+            if len(label) > most:
+                label = label[:most - 1] + "."
             self.text(label, 20, WHITE if ready else DIM, x + bw // 2, y + 30, "center")
             if cd > 0.5:
                 self.text(f"{cd:.0f}" if cd >= 1 else f"{cd:.1f}", 24, WHITE, x + bw - 8, y + 6, "topright")

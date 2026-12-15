@@ -1,0 +1,178 @@
+# Fighter: hybrid tank. Three weapons, one hero: a greatsword, a sword and shield, and a bow.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: fighter
+name: Fighter
+role: tank
+tags: [hybrid]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 600}
+  guard: {max: 100, regen: 25, regen_delay: 1, custom: true}    # what holding the shield up spends: about 1.7 s of it
+  ult_charge: {max: 2800, start: 0}
+
+body: {shape: capsule, height: 2.5, radius: 0.67, eye_height: 1.9, mass: 160}
+hit_shapes:
+  body: {shape: capsule, height: 1.5, radius: 0.44, at: [0, 0.74, 0]}
+  head: {shape: sphere, radius: 0.54, at: [0, 1.9, 0], tags: [critical]}
+
+movement: {walk_speed: 5.3, jump_height: 1.0, air_control: 0.25}
+
+model:
+  file: models/Knight.glb
+  parts: [Knight_Helmet, 2H_Sword]
+  tint:
+    - {hue: 201, to: 30, width: 25, min_saturation: 0.05, saturation: 3.0, value: 1.0}   # grey armour to bronze
+  animations: {idle: 2H_Melee_Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+# Each weapon is a form. The fighter is always in one of them (it starts with the greatsword),
+# and Swap Weapons steps to the next. An ability that names a form exists only in that form.
+default_form: greatsword
+forms:
+  greatsword: {name: Greatsword}
+  sword_shield: {name: Sword and Shield}
+  bow: {name: Longbow}
+
+abilities:
+  greatsword_swing:
+    name: Greatsword
+    form: greatsword
+    slot: primary
+    trigger: hold
+    sound: swing_heavy
+    animation: 2H_Melee_Attack_Slice
+    cooldown: 0.85
+    do:
+      - swing:
+          shape: {shape: box, size: [3.0, 1.4, 2.8]}
+          at: [0, 1.2, 1.8]
+          active: 0.18
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 70, tags: [melee]}
+
+  sword_swing:
+    name: Longsword
+    form: sword_shield
+    slot: primary
+    trigger: hold
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.55
+    do:
+      - swing:
+          shape: {shape: box, size: [2.0, 1.4, 1.9]}
+          at: [0, 1.2, 1.35]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 45, tags: [melee]}
+
+  raise_shield:
+    name: Raise Shield
+    form: sword_shield
+    slot: secondary
+    trigger: hold
+    animation: Blocking
+    cooldown: 0.1
+    cost: {guard: 6}               # 60 a second while it is up
+    do:
+      - self:
+          - status: {status: damage_resist, duration: 0.2, strength: 0.6}    # for as long as it is held up
+
+  bow_shot:
+    name: Longbow
+    form: bow
+    slot: primary
+    trigger: release               # hold to draw, let go to loose
+    charge: {max: 0.8, min: 0.3, speed_min: 0.55}    # a snap shot is weak and slow; a full draw is neither
+    sound: crossbow
+    animation: 2H_Ranged_Shoot
+    cooldown: 0.35
+    do:
+      - deploy: {entity: arrow, at: muzzle}
+
+  swap_weapons:
+    name: Swap Weapons
+    slot: ability_1
+    trigger: press
+    sound: reload
+    cooldown: 1.0
+    do:
+      - self:
+          - kit: {cycle: [greatsword, sword_shield, bow]}
+
+  action_surge:
+    name: Action Surge
+    slot: ability_2
+    trigger: press
+    sound: buff
+    animation: Cheer
+    cooldown: 14
+    do:
+      - self:
+          - status: {status: hasted, duration: 5, strength: 0.5}
+
+  trip_attack:
+    name: Trip Attack
+    slot: ability_3
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 10
+    do:
+      - swing:
+          shape: {shape: box, size: [2.0, 1.2, 2.0]}
+          at: [0, 0.8, 1.4]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 25, tags: [melee]}
+            - status: {status: stunned, duration: 0.75}
+
+  pommel_strike:
+    name: Pommel Strike
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  indomitable:
+    name: Indomitable
+    slot: ultimate
+    trigger: press
+    sound: ult
+    animation: Cheer
+    cost: {ult_charge: 2800}
+    do:
+      - self:
+          - status: {status: unstoppable, duration: 6}
+          - status: {status: damage_resist, duration: 6, strength: 0.5}
+          - status: {status: regenerating, duration: 6, strength: 60}
+
+entities:
+  arrow:
+    motion: ballistic
+    speed: 110
+    gravity_scale: 0.3
+    lifetime: 3
+    on_contact: destroy
+    body_shape: {shape: sphere, radius: 0.08}
+    attack_shape: {shape: sphere, radius: 0.15}
+    affects: [enemies]
+    on_hit:
+      - damage: {amount: 85, tags: [arrow]}

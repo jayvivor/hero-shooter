@@ -1,0 +1,312 @@
+# Druid: hybrid healer. Heals from range, pulls friends out and enemies in, and can leave
+# its own shape for an animal's, or an elemental's.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: druid
+name: Druid
+role: healer
+tags: [hybrid]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 275}
+  ult_charge: {max: 4000, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 80}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement: {walk_speed: 5.5, jump_height: 1.1, air_control: 0.3}
+
+model:
+  file: models/Rogue.glb
+  parts: [Rogue_Cape]
+  tint:
+    - {hue: 150, to: 110, width: 60, saturation: 1.5, value: 1.0}   # cloak to leaf green
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+# Which animal Wild Shape gives, and which elemental Conjure Elemental gives, are
+# options chosen from the view's menu. They can be changed whenever the druid is itself.
+loadout:
+  when: {form: base}
+  while_defeated: true
+
+# In any of these forms the druid has only that form's own abilities (`keeps: []`).
+forms:
+  rat:
+    name: Rat
+    duration: 12
+    keeps: []
+    movement: {walk_speed: 8.5, jump_height: 1.3, wall_climb: 6.0}
+    body: {height: 1.0, radius: 0.35, eye_height: 0.7, mass: 30}
+    hit_shapes:
+      body: {shape: capsule, height: 0.9, radius: 0.35, at: [0, 0.45, 0]}
+    scale: 0.45
+  bear:
+    name: Bear
+    duration: 12
+    keeps: []
+    statuses: {damage_resist: 0.4}
+    movement: {walk_speed: 5.8}
+    scale: 1.4
+    color: [130, 90, 60]
+  hawk:
+    name: Hawk
+    duration: 12
+    keeps: []
+    statuses: {flying: 1}          # held for as long as the form lasts
+    movement: {walk_speed: 7.0}
+    body: {height: 1.2, radius: 0.4, eye_height: 0.9, mass: 30}
+    hit_shapes:
+      body: {shape: sphere, radius: 0.55, at: [0, 0.6, 0]}
+    scale: 0.55
+  fire_elemental:
+    name: Fire Elemental
+    duration: 14
+    health: 600                    # the elemental's own health; the druid is untouched inside it
+    keeps: []
+    movement: {walk_speed: 6.0}
+    scale: 1.6
+    color: [255, 120, 40]
+  earth_elemental:
+    name: Earth Elemental
+    duration: 14
+    health: 800
+    keeps: []
+    statuses: {unstoppable: 1}
+    movement: {walk_speed: 4.6}
+    scale: 1.7
+    color: [140, 120, 90]
+
+abilities:
+  thorn_whip:
+    name: Thorn Whip
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 8
+    do:
+      - swing:                       # a long reach: enemies are dragged in, and so are friends who need it
+          shape: {shape: box, size: [1.2, 1.2, 7.0]}
+          at: [0, 1.2, 3.8]
+          active: 0.12
+          affects: [enemies, allies]
+          on_hit_enemy:
+            - damage: {amount: 40, tags: [melee]}
+            - move: {kind: pull, toward: owner, speed: 16, stop_distance: 2}
+          on_hit_ally:
+            - move: {kind: pull, toward: owner, speed: 16, stop_distance: 2}
+
+  aid:
+    name: Aid
+    slot: primary
+    trigger: hold
+    sound: heal_shot
+    look: heal
+    animation: Spellcast_Shoot
+    cooldown: 0.5
+    do:
+      - deploy: {entity: aid_seed, at: muzzle}
+
+  # ------------------------------------------------------------ wild shape (secondary)
+  shape_rat:
+    name: "Wild Shape: Rat"
+    option: true
+    form: base
+    slot: secondary
+    trigger: press
+    sound: buff
+    cooldown: 20
+    do:
+      - self:
+          - kit: {form: rat}
+
+  shape_bear:
+    name: "Wild Shape: Bear"
+    option: true
+    form: base
+    slot: secondary
+    trigger: press
+    sound: buff
+    cooldown: 20
+    do:
+      - self:
+          - kit: {form: bear}
+
+  shape_hawk:
+    name: "Wild Shape: Hawk"
+    option: true
+    form: base
+    slot: secondary
+    trigger: press
+    sound: buff
+    cooldown: 20
+    do:
+      - self:
+          - kit: {form: hawk}
+
+  revert:
+    name: Revert
+    form: [rat, bear, hawk]
+    slot: secondary
+    trigger: press
+    sound: buff
+    cooldown: 1
+    do:
+      - self:
+          - kit: {form: base}
+
+  bear_maul:
+    name: Maul
+    form: bear
+    slot: primary
+    trigger: hold
+    sound: swing_heavy
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [2.6, 1.6, 2.4]}
+          at: [0, 1.2, 1.6]
+          active: 0.15
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 70, tags: [melee]}
+
+  rat_bite:
+    name: Bite
+    form: rat
+    slot: primary
+    trigger: hold
+    sound: swing_light
+    cooldown: 0.5
+    do:
+      - swing:
+          shape: {shape: box, size: [1.2, 0.8, 1.2]}
+          at: [0, 0.4, 0.8]
+          active: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 20, tags: [melee]}
+
+  entangle:
+    name: Entangle
+    slot: ability_1
+    trigger: press
+    sound: deploy
+    animation: Spellcast_Raise
+    cooldown: 14
+    do:
+      # nine squares of vines, three by three
+      - deploy: {entity: vine, at: ground_at_aim, range: 22, grid: {count: [3, 3], spacing: 2.4}}
+
+  # ------------------------------------------------------------ conjure elemental (ultimate)
+  conjure_fire:
+    name: "Conjure Elemental: Fire"
+    option: true
+    form: base
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: fire
+    cost: {ult_charge: 4000}
+    do:
+      - self:
+          - kit: {form: fire_elemental}
+
+  conjure_earth:
+    name: "Conjure Elemental: Earth"
+    option: true
+    form: base
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: dust
+    cost: {ult_charge: 4000}
+    do:
+      - self:
+          - kit: {form: earth_elemental}
+
+  flame_breath:
+    name: Flame Breath
+    form: fire_elemental
+    slot: primary
+    trigger: hold
+    sound: flame
+    look: fire
+    cooldown: 0.2
+    do:
+      - cone:
+          range: 10
+          angle: 28
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 16, tags: [fire]}
+            - status: {status: burning, duration: 1.5, strength: 10}
+
+  boulder_fist:
+    name: Boulder Fist
+    form: earth_elemental
+    slot: primary
+    trigger: hold
+    sound: slam
+    look: dust
+    cooldown: 0.9
+    do:
+      - swing:
+          shape: {shape: box, size: [3.0, 2.0, 3.0]}
+          at: [0, 1.4, 2.0]
+          active: 0.18
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 85, tags: [melee]}
+            - move: {kind: push, direction: away, speed: 9, lift: 3}
+
+  elemental_bloom:
+    name: Elemental Bloom
+    form: [fire_elemental, earth_elemental]
+    slot: passive
+    look: heal
+    trigger: {every: 1.0}          # the druid still looks after its friends as an elemental: 40 a second nearby
+    do:
+      - burst:
+          radius: 8
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 40}
+
+entities:
+  aid_seed:
+    motion: ballistic
+    speed: 80
+    gravity_scale: 0
+    lifetime: 0.9
+    on_contact: destroy
+    look: heal
+    body_shape: {shape: sphere, radius: 0.15}
+    attack_shape: {shape: sphere, radius: 0.5}
+    affects: [allies]
+    on_hit:
+      - resource: {resource: health, delta: 45}
+
+  # one square of ENTANGLE. An enemy who steps on it is held for 3 seconds and the vine
+  # stays; a friend who steps on it is healed, and tramples that square.
+  vine:
+    motion: static
+    lifetime: 8
+    limit: 9
+    color: [70, 150, 60]
+    sensor: {shape: box, size: [2.4, 1.2, 2.4]}
+    on_enter:
+      - affects: [enemies]
+        effects:
+          - status: {status: rooted, duration: 1}
+      - affects: [allies, self]
+        then: destroy
+        effects:
+          - resource: {resource: health, delta: 35}

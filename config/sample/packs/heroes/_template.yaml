@@ -60,6 +60,47 @@ movement:
   walk_speed: 5.5         # metres per second
   jump_height: 1.1
   air_control: 0.3        # 0 = none, 1 = full steering in the air
+  # Optional:
+  # wall_climb: 5.0       metres per second up a wall the hero pushes into
+  # climb_height: 8       ... for at most this far above where it last stood (the default)
+  # air_jumps: 1          extra jumps in the air
+  # fly_speed: 1.2        flying speed as a multiple of walk_speed. A hero flies while it has
+  #                       the status `flying`: forward is where it looks, jump rises, crouch sinks
+  # fly_height: 10        ... and rises at most this far above where it last stood (the default)
+
+# -------------------------------------------------------------------- FORMS
+# Optional. A hero can have several forms: a rage, a weapon set, an animal
+# shape. A form is this hero with some things changed, and its own abilities.
+#
+#   forms:
+#     bear:
+#       name: Bear
+#       duration: 12            seconds, then back (leave out: until something changes it)
+#       movement: {walk_speed: 6.5}      laid over the hero's own movement
+#       body: {height: 2.2, radius: 0.8}     and its body
+#       hit_shapes: {...}       replaces the hero's
+#       health: 400             a pool of its own. When it is emptied the form BREAKS: the
+#                               hero is back in its own shape with the health it had
+#       statuses: [{status: damage_resist, strength: 0.3}]     held for as long as the form lasts
+#       keeps: [ultimate]       slots of the hero's own abilities it still has; `all` for every
+#                               one, [] for none. Left out, it keeps them all
+#       scale: 1.3              how a view draws it: bigger or smaller,
+#       color: [120, 80, 50]    and tinted
+#   default_form: greatsword    the form the hero starts in and returns to (optional)
+#
+# An ability belongs to a form with `form: bear` (or a list; `base` = no form).
+# Without `form:` it is the hero's own, and a form has it only if it `keeps` its slot.
+# Put a hero in a form with the effect  kit: {form: bear}   (and  kit: {form: base}  to leave).
+# A form can also be put on ANOTHER hero: see `possess` under EFFECTS.
+
+# ------------------------------------------------------------------ LOADOUT
+# Optional. Several abilities may share one slot if each says `option: true`;
+# the player prepares one of them (the first listed, to begin with) from the
+# view's Prepare menu. `loadout` says when that is allowed:
+#
+#   loadout:
+#     when: {self_health_full: true, cooldowns_ready: true}     a condition (see WHEN)
+#     while_defeated: true                                      and while waiting to respawn
 
 # ------------------------------------------------------------- PRESENTATION
 # The model is only for looks. The kernel never reads it; hits are decided by
@@ -87,12 +128,19 @@ cameras: [first_person, third_person, top_down]
 # ---------------------------------------------------------------- ABILITIES
 # Everything the hero can do. Each ability has:
 #   name       display name
-#   slot       primary | secondary | ability_1 | ability_2 | ultimate |
-#              reload | passive
+#   slot       primary | secondary | melee | ability_1 ... ability_8 |
+#              ultimate | reload | interact | passive
+#              (one ability per slot in any one form, unless they are options)
+#   form       the form (or list of forms) that has it; `base` = no form  (optional)
+#   option     true = one of several for its slot, chosen in the loadout  (optional)
 #   trigger    press    once per press of the button
 #              hold     again and again while the button is held, every
 #                       `cooldown` seconds (guns, swings, beams)
-#              release  when the button is let go
+#              release  when the button is let go. With
+#                       charge: {max: 0.8, min: 0.35, speed_min: 0.6}
+#                       holding the button DRAWS it for up to `max` seconds:
+#                       damage runs from `min` of the amounts to all of them,
+#                       and what it launches from `speed_min` of its speed
 #              {every: seconds}                  (passive, on a timer)
 #              {event: name, where: {...}}       (passive, on an event)
 #   cost       resources requested when used, e.g. {ammo: 1}
@@ -109,6 +157,9 @@ cameras: [first_person, third_person, top_down]
 # STEPS (what goes in `do`):
 #   ray     instant line from the eye. range, radius (thickness), count and
 #           spread (degrees) for pellets, pierce, falloff {start, end, min}
+#   cone    everything in front within `range` and `angle` degrees of the aim,
+#           through no walls. falloff {start, end, min} weakens damage AND
+#           healing with distance
 #   swing   a hit shape in front of the hero for `active` seconds
 #   burst   a one-tick sphere. radius, at: self | aim_point | ground_at_aim
 #   deploy  create an entity from `entities` below. at: muzzle | self |
@@ -117,6 +168,7 @@ cameras: [first_person, third_person, top_down]
 #           button is held
 #   self    effects applied to this hero
 #   wait    pause for N seconds;  wait_for: landed
+#   if      {when: {...}, do: [steps], else: [steps]}    (see WHEN)
 #   script  call a Python function when YAML is not enough
 #
 # ray, swing and burst take `affects: [enemies]` (or allies, self, all) and
@@ -130,17 +182,48 @@ cameras: [first_person, third_person, top_down]
 #                      speed, lift}
 #               pull: {kind: pull, toward: owner | centre | target, speed,
 #                      stop_distance}
-#               teleport: {kind: teleport, ...}
+#               teleport: {kind: teleport, ...}; to where the hero looks:
+#                      {kind: teleport, point: aim, range: 14}
 #   status:     {status, duration, strength}   or {status, remove: true}
-#   deploy:     {entity, at}
+#               {status: all, remove: true} takes away every status it has, good and bad
+#   deploy:     {entity, at}                   also offset: [x, y, z] and
+#               grid: {count: [across, deep], spacing: metres} for several
 #   perception: {reveal | hide, audience, duration}
-#   kit:        {grant | remove | transform}
-#   custom:     {name, ...}                    ignored by packs that don't know it
-# Any effect may add `to: self` (default is the thing that was hit).
+#   kit:        {form: bear}                   put the hero in a form (`base`: none)
+#               {cycle: [a, b, c]}             the next of these forms
+#               {cooldown: {ability: x, set: 0}}     set an ability's cooldown,
+#               {cooldown: {ability: x, start: true}}    or start it
+#               {possess: beast, duration: 6}  the TARGET takes this form from
+#                 this hero's file, joins this hero's team and is moved by this
+#                 hero's controls, while this hero stands still. Ends when the
+#                 form does (time, or its `health` broken)
+#   custom:     {name, ...}                    a rule the ruleset has by that name;
+#               ignored by rulesets that do not. The standard rules have
+#               {name: revive, radius, health}  and  {name: shared_heal, radius}
+# Any effect may add `to: self` (default is the thing that was hit), or
+# `to: attacker` (whoever just hit this hero; in an on-damage passive),
+# or `to: mark` (the hero carrying this hero's `marked` status).
+# Any effect may add `when: {...}` and is then skipped unless it holds.
+#
+# WHEN: a condition is a mapping, and every line of it must be true.
+#   form: bear                 the hero is in this form (`base` for none)
+#   self_has / self_lacks: status         target_has / target_lacks: status
+#   self_health_below: 0.5     target_health_below: 0.5    (fractions)
+#   self_health_full: true     cooldowns_ready: true
+#   resource_at_least: {ki: 1}
+#   airborne: true             looking_down: true          turning: true
+#   target_moving: true        target_sees_me: false
+#   has_mark: true             los_to_mark: false          target_is_mark: true
 #
 # STATUSES this file assumes the ruleset provides: slowed, hasted, stunned,
 # rooted, burning, regenerating, damage_boost, damage_resist, invulnerable,
 # unstoppable (ignores move effects).
+# The dnd ruleset adds: vulnerable (takes more), silenced (only primary,
+# melee and reload work), pacified (cannot attack), channeling (cannot move
+# or act), parrying (enemy damage, statuses and pushes do nothing, and say
+# so: a `parried` event), marked (whoever marked it hurts it more), charmed
+# (treats the charmer as a friend), flying, blinded, deafened, inspired
+# (shots and swings wider) and mocked (narrower, or scattered).
 abilities:
   basic_shot:
     name: Basic Shot
@@ -186,7 +269,12 @@ abilities:
 # ----------------------------------------------------------------- ENTITIES
 # Things this hero creates: projectiles, zones, barriers, walls. Each is an
 # ordinary entity, so any entity property can be set. Common keys:
-#   motion         static | scripted | ballistic
+#   motion         static | scripted | ballistic | seeker
+#   behaviour      for a seeker, something that moves by itself:
+#                    mode     hunt (go after the nearest target) | mirror (copy its owner's steps)
+#                    targets  [heroes], [things] or both, in order of preference
+#                    speed, leash (how far from its owner), reach, hover (height)
+#                    strike   {every, effects}: what it does to a target in reach
 #   speed          launch speed along the aim (ballistic)
 #   gravity_scale  0 = flies straight, 1 = normal arc
 #   bounce         0 to 1
@@ -194,7 +282,13 @@ abilities:
 #   on_contact     what touching the world does: destroy | stop | bounce | stick
 #   body_shape     shape used against the world
 #   attack_shape   shape that DEALS hits, with affects / on_hit / after_hit
-#   sensor         shape that notices who is inside, with on_enter / while_inside
+#   sensor         shape that notices who is inside, with on_enter / while_inside.
+#                  on_enter may be a list of rules, each with its own `affects`,
+#                  `when` and `effects`; `then: destroy` ends the entity
+#   veil           true = heroes inside its sensor cannot be seen by the other team
+#   looks_like     owner = drawn exactly as the hero that made it (an illusion)
+#   parry_window   seconds after it appears in which a hit on it is parried
+#   noise          {sound, every}: a sound it keeps making
 #   on_tick        {every, effects} for timed effects (use `to: attached`)
 #   on_end         steps run where it is when destroyed or expired
 #   attached_to    owner | target, with offset

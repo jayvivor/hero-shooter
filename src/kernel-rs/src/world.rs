@@ -41,7 +41,7 @@ pub struct Input {
     pub yaw: f64,
     pub pitch: f64,
     /// One bit per button; see `Slot::bit`.
-    pub buttons: u8,
+    pub buttons: u16,
 }
 
 impl Input {
@@ -74,6 +74,21 @@ pub struct Status {
 pub struct AbState {
     pub cd: f64,
     pub timer: f64,
+    /// Seconds a charged ability's button has been held so far.
+    pub charge: f64,
+}
+
+/// The form a hero is in (see `forms.rs`).
+#[derive(Clone, Debug)]
+pub struct FormState {
+    pub name: Name,
+    /// The hero definition the form comes from: the hero's own, or a caster's.
+    pub root: usize,
+    pub time: Option<f64>,
+    /// The hero's own health pool, put aside while the form's is in use.
+    pub saved_health: Option<Pool>,
+    /// The hero's own cooldowns, put aside while it has somebody else's kit.
+    pub saved_ab: Option<Vec<AbState>>,
 }
 
 /// The ability currently running its steps.
@@ -85,6 +100,10 @@ pub struct Seq {
     pub cond: Option<Name>,
     pub air: bool,
     pub timeout: f64,
+    /// Inside `if` steps: (index of the if, true for its `do` branch, where to carry on afterwards).
+    pub path: Vec<(usize, bool, usize)>,
+    /// A charged ability: how far it was drawn, 0 to 1.
+    pub drawn: Option<f64>,
 }
 
 /// An attack shape currently held out.
@@ -94,6 +113,8 @@ pub struct Swing {
     pub index: usize,
     pub time: f64,
     pub hit: Vec<u32>,
+    /// The `if` branches the swing step is inside (see `Seq::path`).
+    pub path: Vec<(usize, bool, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -122,7 +143,7 @@ pub struct HeroState {
     pub swing: Option<Swing>,
     pub swing_gen: u64,
     pub buffer: Vec<(Slot, f64)>,
-    pub prev_buttons: u8,
+    pub prev_buttons: u16,
     pub forced: Option<Forced>,
     pub launch: f64,
     pub bot: BotState,
@@ -131,6 +152,26 @@ pub struct HeroState {
     pub eye_height: f64,
     pub grounded: bool,
     pub movement: Movement,
+    /// The hero's own definition, whatever form it is in.
+    pub base_def: usize,
+    pub form: Option<FormState>,
+    /// Where several abilities are options for one slot: the one in use.
+    pub loadout: Vec<(Slot, usize)>,
+    /// The hero whose input moves this one (a polymorph), and the one this hero is moving.
+    pub driven_by: Option<u32>,
+    pub driving: Option<u32>,
+    /// The team to go back to, while driven.
+    pub true_team: Option<u8>,
+    /// Radians per second the hero turned this tick.
+    pub turn_rate: f64,
+    /// The tick of the last parry, and who was parried on it.
+    pub parry_seen: (u64, Vec<u32>),
+    pub air_jumps: i64,
+    pub jump_held: bool,
+    /// The wall the hero ran into last tick: its normal's x and z.
+    pub at_wall: Option<(f64, f64)>,
+    /// The height the hero last stood at, kept while it can fly or climb.
+    pub stood_y: Option<f64>,
 }
 
 impl HeroState {
@@ -162,6 +203,17 @@ pub struct ThingState {
     pub age: f64,
     pub held_slot: Option<Slot>,
     pub absorbs_into: Option<Name>,
+    /// Thrown by a charged ability: how hard it hits.
+    pub scale: Option<f64>,
+    pub parry_window: f64,
+    pub veil: bool,
+    /// Metres added to a projectile's width by its owner's steadied aim.
+    pub wider: f64,
+    // a seeker's own state
+    pub seek: f64,
+    pub strike: f64,
+    pub path: Vec<(f64, f64)>,
+    pub quarry: Option<u32>,
 }
 
 /// One thing in the world.
@@ -314,6 +366,13 @@ pub enum Event {
     Objective { text: String, team: Option<u8>, sound: Option<&'static str>, big: bool },
     Ray { hero: u32, team: Option<u8>, start: V3, end: V3, radius: f64, hit: bool, helpful: bool, ability: Option<Name> },
     Burst { hero: u32, team: Option<u8>, at: V3, radius: f64, helpful: bool, ability: Option<Name> },
+    /// A hero turned something aside.
+    Parried { hero: u32, attacker: u32 },
+    /// A marked hero was defeated; `hero` is who had marked it.
+    MarkLost { hero: u32, target: u32, reason: &'static str },
+    FormChanged { hero: u32, form: Name },
+    FormBroken { hero: u32, form: Name },
+    LoadoutChanged { hero: u32, slot: Slot, ability: Name },
 }
 
 impl Event {
@@ -333,6 +392,11 @@ impl Event {
             Event::Objective { .. } => "objective",
             Event::Ray { .. } => "ray",
             Event::Burst { .. } => "burst",
+            Event::Parried { .. } => "parried",
+            Event::MarkLost { .. } => "mark_lost",
+            Event::FormChanged { .. } => "form_changed",
+            Event::FormBroken { .. } => "form_broken",
+            Event::LoadoutChanged { .. } => "loadout_changed",
         }
     }
 
@@ -371,6 +435,13 @@ impl Event {
             (Event::EntitySpawned { id, .. }, "id") | (Event::EntityRemoved { id, .. }, "id") | (Event::EntityDestroyed { id, .. }, "id") => id_is(*id),
             (Event::EntityDestroyed { by, .. }, "by") => id_is(*by),
             (Event::Ray { hero, .. }, "hero") | (Event::Burst { hero, .. }, "hero") => id_is(*hero),
+            (Event::Parried { hero, .. }, "hero") | (Event::MarkLost { hero, .. }, "hero") => id_is(*hero),
+            (Event::FormChanged { hero, .. }, "hero") | (Event::FormBroken { hero, .. }, "hero") => id_is(*hero),
+            (Event::LoadoutChanged { hero, .. }, "hero") => id_is(*hero),
+            (Event::Parried { attacker, .. }, "attacker") => id_is(*attacker),
+            (Event::MarkLost { target, .. }, "target") => id_is(*target),
+            (Event::MarkLost { reason, .. }, "reason") => text_is(Some(reason)),
+            (Event::FormChanged { form, .. }, "form") | (Event::FormBroken { form, .. }, "form") => text_is(Some(form)),
             _ => *want == Scalar::Null,
         }
     }

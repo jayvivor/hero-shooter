@@ -9,10 +9,12 @@ Everything a bot remembers is in hero.state["bot"].
 import math
 
 from ..kernel import vec
+from .abilities import in_use
 from .effects import all_effect_lists, is_helpful, item
 from .nav import NavGrid
 
-SLOT_ORDER = ["ultimate", "ability_2", "ability_1", "secondary", "primary", "reload"]
+SLOT_ORDER = ["ultimate", "ability_8", "ability_7", "ability_6", "ability_5", "ability_4", "ability_3",
+              "ability_2", "ability_1", "secondary", "melee", "primary", "interact", "reload"]
 DEFENSIVE = {"damage_resist", "regenerating", "unstoppable", "rooted", "invulnerable"}
 AIM_ERROR = 0.035        # radians of random aim error, re-rolled a few times a second
 TURN_RATE = 7.0          # radians per second
@@ -35,7 +37,11 @@ def _entity_tone(hdef, edef, depth=0):
     lists = all_effect_lists(edef)
     for key in ("on_enter", "while_inside", "on_tick"):
         if key in edef:
-            lists += list(edef[key].get("effects", ()))
+            for rule in (edef[key] if isinstance(edef[key], list) else (edef[key],)):
+                lists += list(rule.get("effects", ()))
+    strike = (edef.get("behaviour") or {}).get("strike")
+    if strike:                          # something that goes and hits people
+        lists += list(strike.get("effects", ()))
     helps = is_helpful(lists)
     harms = any(item(e)[0] in ("damage", "move") for e in lists) or any(
         item(e)[0] == "status" and item(e)[1].get("status") not in DEFENSIVE | {"damage_boost", "hasted"}
@@ -61,6 +67,11 @@ def _classify(hdef, name, ab):
          "min": 2 if slot == "ultimate" else 1}
     steps = [item(s) for s in ab["do"]]
     kind, body = steps[0]
+    while kind == "if":                 # judge an ability that starts with a choice by its first branch
+        steps = [item(s) for s in (body.get("do") or body.get("else") or [{"wait": 0.0}])]
+        kind, body = steps[0]
+    if ab.get("charge"):                # held to draw: a bot holds it for most of the draw
+        p["draw"] = float(ab["charge"]["max"]) * 0.7
     if kind == "self":
         effects = [item(e) for e in body]
         moves = [d for k, d in effects if k == "move"]
@@ -81,6 +92,10 @@ def _classify(hdef, name, ab):
         else:
             p.update(kind="ally_aim", range=body["range"] * 0.9, cone=0.15,
                      heal=_heals(all_effect_lists(body)))
+    elif kind == "cone":
+        both = "enemies" in body["affects"] and "allies" in body["affects"]
+        p.update(kind="either_aim" if both else "enemy_aim" if "enemies" in body["affects"] else "ally_aim",
+                 range=body["range"] * 0.9, cone=0.25, heal=_heals(all_effect_lists(body)))
     elif kind == "swing":
         sh = body["shape"]
         at = body.get("at", (0.0, 1.0, 1.0))
@@ -206,6 +221,12 @@ def _decide(world, hero, st, interval):
     profs, pref = profiles(world, hero.def_key)
     eye = hero.eye()
     enemies = [h for h in world.heroes() if h.team != hero.team and h.state.get("alive", True)]
+    if rs.has_status(hero, "blinded"):
+        enemies = []                    # sees nobody
+    else:
+        hidden = rs.hidden_from(world, hero.team)
+        if hidden:
+            enemies = [h for h in enemies if h.id not in hidden]
     allies = [h for h in world.heroes()
               if h.team == hero.team and h.id != hero.id and h.state.get("alive", True)]
     revealed = hero.team in world.state["match"]["reveals"]
@@ -289,7 +310,10 @@ def _decide(world, hero, st, interval):
     hold = []
     pressed = False
     busy = hero.state["seq"] is not None
+    hdef = world.pack.heroes[hero.def_key]
     for p in profs:
+        if not in_use(hero, hdef, p["name"], hdef["abilities"][p["name"]]):
+            continue                    # not in this form, or not the option chosen for its slot
         a = hero.state["ab"][p["name"]]
         if a["cd"] > 0.05:
             continue
@@ -310,7 +334,7 @@ def _decide(world, hero, st, interval):
         if p["trigger"] == "hold":
             hold.append(p["slot"])
         elif not pressed and not busy:
-            st["tap"][p["slot"]] = 3
+            st["tap"][p["slot"]] = max(3, int(p["draw"] / world.dt)) if "draw" in p else 3
             pressed = True
     if aim is None and enemy is not None:
         aim = enemy

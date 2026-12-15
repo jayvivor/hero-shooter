@@ -111,11 +111,17 @@ jobs:
 
       - name: The two kernels play the same match
         run: |
-          for build in default.yaml koth.yaml ctf.yaml dm/pit.yaml dm/steps.yaml dm/catacomb.yaml; do
+          for build in default.yaml koth.yaml ctf.yaml dm/pit.yaml dm/steps.yaml dm/catacomb.yaml dnd.yaml; do
             echo "::group::$build"
             python src/kernel-rs/tools/parity.py --build "config/builds/$build" --seeds 1 2 --seconds 60
             echo "::endgroup::"
           done
+          # bots never prepare another spell and seldom land everything: every dnd hero played by a
+          # made-up player on open ground, pressing every button, with ultimates nearly free
+          echo "::group::dnd.yaml, every hero played"
+          python src/kernel-rs/tools/parity.py --build config/builds/dnd.yaml --map arena --cheap-ultimates --players \
+            --play barbarian,paladin,warlock,rogue,bard,druid,fighter,ranger,monk,wizard,cleric,sorcerer --seeds 1 2
+          echo "::endgroup::"
 
       - name: Python kernel and game server
         working-directory: src
@@ -123,8 +129,10 @@ jobs:
           python tests/smoke_test.py
           python tests/modes_test.py
           python tests/seat_replay_test.py
+          python tests/replay_versions_test.py
           python tests/server_test.py
           python tests/multiplayer_test.py
+          python tests/dnd_test.py
 
       - name: The Python side of the Rust kernel, and the training code
         run: |

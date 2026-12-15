@@ -148,6 +148,11 @@ impl ShapeDef {
     }
 }
 
+/// A YAML scalar as text (a form's name).
+fn scalar_name(v: Option<&Value>) -> String {
+    v.map(key_text).unwrap_or_default()
+}
+
 fn names(v: Option<&Value>) -> Vec<Name> {
     match v {
         Some(Value::Sequence(s)) => s.iter().filter_map(|x| x.as_str()).map(name).collect(),
@@ -189,8 +194,39 @@ pub enum Slot {
     Ultimate,
     Reload,
     Jump,
+    Melee,
+    Ability3,
+    Ability4,
+    Ability5,
+    Ability6,
+    Ability7,
+    Ability8,
+    Crouch,
+    Interact,
     Passive,
 }
+
+/// Every button, in the order of its bit in an input's button mask (the order
+/// `heroshooter.replay.BUTTON_BITS` gives). The first seven are what a
+/// version 1 to 3 replay's single byte holds.
+pub const BUTTONS: [Slot; 16] = [
+    Slot::Primary,
+    Slot::Secondary,
+    Slot::Ability1,
+    Slot::Ability2,
+    Slot::Ultimate,
+    Slot::Reload,
+    Slot::Jump,
+    Slot::Melee,
+    Slot::Ability3,
+    Slot::Ability4,
+    Slot::Ability5,
+    Slot::Ability6,
+    Slot::Ability7,
+    Slot::Ability8,
+    Slot::Crouch,
+    Slot::Interact,
+];
 
 impl Slot {
     pub fn parse(s: &str) -> Option<Slot> {
@@ -202,6 +238,15 @@ impl Slot {
             "ultimate" => Slot::Ultimate,
             "reload" => Slot::Reload,
             "jump" => Slot::Jump,
+            "melee" => Slot::Melee,
+            "ability_3" => Slot::Ability3,
+            "ability_4" => Slot::Ability4,
+            "ability_5" => Slot::Ability5,
+            "ability_6" => Slot::Ability6,
+            "ability_7" => Slot::Ability7,
+            "ability_8" => Slot::Ability8,
+            "crouch" => Slot::Crouch,
+            "interact" => Slot::Interact,
             "passive" => Slot::Passive,
             _ => return None,
         })
@@ -216,23 +261,88 @@ impl Slot {
             Slot::Ultimate => "ultimate",
             Slot::Reload => "reload",
             Slot::Jump => "jump",
+            Slot::Melee => "melee",
+            Slot::Ability3 => "ability_3",
+            Slot::Ability4 => "ability_4",
+            Slot::Ability5 => "ability_5",
+            Slot::Ability6 => "ability_6",
+            Slot::Ability7 => "ability_7",
+            Slot::Ability8 => "ability_8",
+            Slot::Crouch => "crouch",
+            Slot::Interact => "interact",
             Slot::Passive => "passive",
         }
     }
 
     /// The bit this button has in an input's button mask (the same order a replay file uses).
-    pub fn bit(self) -> u8 {
-        match self {
-            Slot::Primary => 1,
-            Slot::Secondary => 2,
-            Slot::Ability1 => 4,
-            Slot::Ability2 => 8,
-            Slot::Ultimate => 16,
-            Slot::Reload => 32,
-            Slot::Jump => 64,
-            Slot::Passive => 0,
+    pub fn bit(self) -> u16 {
+        match BUTTONS.iter().position(|b| *b == self) {
+            Some(i) => 1 << i,
+            None => 0, // a passive has no button
         }
     }
+}
+
+// --------------------------------------------------------------- conditions
+
+/// One line of a `when:`. The list, and what each one means, is the one in
+/// `heroshooter/stdlib/conditions.py`; `conditions.rs` answers them.
+#[derive(Clone, Debug)]
+pub enum Cond {
+    Form(Name),
+    SelfHas(Name),
+    SelfLacks(Name),
+    TargetHas(Name),
+    TargetLacks(Name),
+    SelfHealthBelow(f64),
+    SelfHealthFull(bool),
+    TargetHealthBelow(f64),
+    CooldownsReady(bool),
+    ResourceAtLeast(Vec<(Name, f64)>),
+    Airborne(bool),
+    LookingDown(bool),
+    Turning(bool),
+    TargetMoving(bool),
+    TargetSeesMe(bool),
+    HasMark(bool),
+    LosToMark(bool),
+    TargetIsMark(bool),
+}
+
+pub fn parse_when(v: Option<&Value>, where_: &str) -> Result<Vec<Cond>, String> {
+    let mut out = Vec::new();
+    for (key, want) in entries(v) {
+        let text = || want.as_str().map(name).ok_or(format!("{where_}: condition {key} needs a name"));
+        let number = || num(want).ok_or(format!("{where_}: condition {key} needs a number"));
+        let flag = truthy(Some(want));
+        out.push(match key.as_str() {
+            "form" => Cond::Form(text()?),
+            "self_has" => Cond::SelfHas(text()?),
+            "self_lacks" => Cond::SelfLacks(text()?),
+            "target_has" => Cond::TargetHas(text()?),
+            "target_lacks" => Cond::TargetLacks(text()?),
+            "self_health_below" => Cond::SelfHealthBelow(number()?),
+            "self_health_full" => Cond::SelfHealthFull(flag),
+            "target_health_below" => Cond::TargetHealthBelow(number()?),
+            "cooldowns_ready" => Cond::CooldownsReady(flag),
+            "resource_at_least" => Cond::ResourceAtLeast(
+                entries(Some(want))
+                    .into_iter()
+                    .map(|(k, x)| Ok((name(&k), num(x).ok_or(format!("{where_}: resource_at_least {k} needs a number"))?)))
+                    .collect::<Result<_, String>>()?,
+            ),
+            "airborne" => Cond::Airborne(flag),
+            "looking_down" => Cond::LookingDown(flag),
+            "turning" => Cond::Turning(flag),
+            "target_moving" => Cond::TargetMoving(flag),
+            "target_sees_me" => Cond::TargetSeesMe(flag),
+            "has_mark" => Cond::HasMark(flag),
+            "los_to_mark" => Cond::LosToMark(flag),
+            "target_is_mark" => Cond::TargetIsMark(flag),
+            other => return Err(format!("{where_}: unknown condition {other:?}")),
+        });
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ effects
@@ -270,6 +380,10 @@ pub enum To {
     Self_,
     Owner,
     Attached,
+    /// In a reaction: whoever set it off (the event's `attacker`).
+    Attacker,
+    /// The hero that carries this hero's `marked` status.
+    Mark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +403,9 @@ pub struct MoveDef {
     pub lift: Option<f64>,
     pub stop_distance: Option<f64>,
     pub to_point: Option<V3>,
+    /// `point: aim`: a teleport to where the instigator is looking, at most `range` away.
+    pub point_aim: bool,
+    pub range: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,11 +416,14 @@ pub enum Place {
     GroundAtAim,
     Target,
     Here,
+    /// In a reaction: where whoever set it off is standing.
+    Attacker,
 }
 
 impl Place {
     fn parse(s: &str) -> Place {
         match s {
+            "attacker" => Place::Attacker,
             "muzzle" => Place::Muzzle,
             "self" => Place::Self_,
             "aim_point" => Place::AimPoint,
@@ -320,6 +440,28 @@ pub struct DeployDef {
     pub at: Option<Place>,
     pub range: Option<f64>,
     pub while_held: bool,
+    /// The step's own offset from the place, in the hero's frame.
+    pub offset: Option<V3>,
+    /// `grid: {count: [across, deep], spacing}`: that many, laid out round the place.
+    pub grid: Option<(i64, i64, f64)>,
+}
+
+/// `kit`: a change to what a hero is and can do.
+#[derive(Clone, Debug)]
+pub enum KitDef {
+    Form { name: Name, duration: Option<f64> },
+    Cycle(Vec<Name>),
+    Cooldown { ability: Name, set: f64, start: bool },
+    Possess { form: Name, duration: Option<f64> },
+    Unknown,
+}
+
+/// `custom`: the effects with rules of their own that every ruleset has.
+#[derive(Clone, Debug)]
+pub enum CustomDef {
+    Revive { radius: f64, health: f64 },
+    SharedHeal { radius: f64 },
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -330,8 +472,8 @@ pub enum EffectBody {
     Status { status: Name, duration: Option<f64>, strength: Option<f64>, remove: bool },
     Deploy(DeployDef),
     Perception { reveal: bool, duration: Option<f64> },
-    /// `kit` and `custom`: accepted by the format, given no meaning by the base ruleset.
-    Other,
+    Kit(KitDef),
+    Custom(CustomDef),
 }
 
 #[derive(Clone, Debug)]
@@ -340,6 +482,8 @@ pub struct EffectDef {
     pub to: To,
     pub tags: Vec<Name>,
     pub body: EffectBody,
+    /// The effect is only requested if every one of these holds.
+    pub when: Vec<Cond>,
 }
 
 impl EffectDef {
@@ -349,9 +493,12 @@ impl EffectDef {
             Some("self") => To::Self_,
             Some("owner") => To::Owner,
             Some("attached") => To::Attached,
+            Some("attacker") => To::Attacker,
+            Some("mark") => To::Mark,
             _ => To::Target,
         };
         let tags = names(get(body, "tags"));
+        let when = parse_when(get(body, "when"), where_)?;
         let (kind, body) = match kind.as_str() {
             "damage" => (
                 EffectKind::Damage,
@@ -379,6 +526,8 @@ impl EffectDef {
                     lift: get_num(body, "lift"),
                     stop_distance: get_num(body, "stop_distance"),
                     to_point: get_vec3(body, "to_point"),
+                    point_aim: get_str(body, "point") == Some("aim"),
+                    range: get_num(body, "range"),
                 }),
             ),
             "status" => {
@@ -402,11 +551,38 @@ impl EffectDef {
                 EffectKind::Perception,
                 EffectBody::Perception { reveal: has(body, "reveal"), duration: get_num(body, "duration") },
             ),
-            "kit" => (EffectKind::Kit, EffectBody::Other),
-            "custom" => (EffectKind::Custom, EffectBody::Other),
+            "kit" => {
+                let kit = if has(body, "form") {
+                    KitDef::Form { name: name(&scalar_name(get(body, "form"))), duration: get_num(body, "duration") }
+                } else if has(body, "cycle") {
+                    KitDef::Cycle(names(get(body, "cycle")))
+                } else if let Some(c) = get(body, "cooldown") {
+                    KitDef::Cooldown {
+                        ability: name(get_str(c, "ability").unwrap_or("")),
+                        set: get_num(c, "set").unwrap_or(0.0),
+                        start: truthy(get(c, "start")),
+                    }
+                } else if has(body, "possess") {
+                    KitDef::Possess { form: name(&scalar_name(get(body, "possess"))), duration: get_num(body, "duration") }
+                } else {
+                    KitDef::Unknown
+                };
+                (EffectKind::Kit, EffectBody::Kit(kit))
+            }
+            "custom" => {
+                let custom = match get_str(body, "name") {
+                    Some("revive") => CustomDef::Revive {
+                        radius: get_num(body, "radius").unwrap_or(10.0),
+                        health: get_num(body, "health").unwrap_or(0.5),
+                    },
+                    Some("shared_heal") => CustomDef::SharedHeal { radius: get_num(body, "radius").unwrap_or(8.0) },
+                    _ => CustomDef::Unknown,
+                };
+                (EffectKind::Custom, EffectBody::Custom(custom))
+            }
             other => return Err(format!("{where_}: unknown effect type {other:?}")),
         };
-        Ok(EffectDef { kind, to, tags, body })
+        Ok(EffectDef { kind, to, tags, body, when })
     }
 
     fn parse_list(v: Option<&Value>, entity_names: &[String], where_: &str) -> Result<Vec<EffectDef>, String> {
@@ -432,6 +608,20 @@ impl DeployDef {
             at: get_str(body, "at").map(Place::parse),
             range: get_num(body, "range"),
             while_held: truthy(get(body, "while_held")),
+            offset: get_vec3(body, "offset").filter(|_| truthy(get(body, "offset"))),
+            grid: match get(body, "grid") {
+                Some(g) if truthy(Some(g)) => {
+                    let count: Vec<f64> = match get(g, "count") {
+                        Some(Value::Sequence(c)) => c.iter().filter_map(num).collect(),
+                        _ => Vec::new(),
+                    };
+                    if count.len() != 2 {
+                        return Err(format!("{where_}: grid needs count: [across, deep]"));
+                    }
+                    Some((count[0] as i64, count[1] as i64, get_num(g, "spacing").unwrap_or(2.0)))
+                }
+                _ => None,
+            },
         })
     }
 }
@@ -496,6 +686,16 @@ pub struct BurstDef {
     pub hits: HitLists,
 }
 
+/// Everything in front of the hero within an angle of where it aims.
+#[derive(Clone, Debug)]
+pub struct ConeDef {
+    pub range: f64,
+    pub angle: f64,
+    pub affects: u8,
+    pub falloff: Option<Falloff>,
+    pub hits: HitLists,
+}
+
 #[derive(Clone, Debug)]
 pub struct SwingDef {
     pub shape: ShapeDef,
@@ -523,13 +723,42 @@ pub enum Step {
     WaitFor(Name),
     Swing(SwingDef),
     Script(Hook),
+    Cone(ConeDef),
+    /// `if: {when, do, else}`: one branch or the other.
+    If { when: Vec<Cond>, do_: Vec<Step>, else_: Vec<Step> },
 }
 
 impl Step {
     fn parse(v: &Value, entity_names: &[String], where_: &str) -> Result<Step, String> {
         let (kind, body) = item(v).map_err(|e| format!("{where_}: {e}"))?;
         let affects = |b: &Value| sides(get(b, "affects")).filter(|m| *m != 0).ok_or(format!("{where_}: missing `affects`"));
+        let falloff_of = |b: &Value| -> Result<Option<Falloff>, String> {
+            Ok(match get(b, "falloff") {
+                Some(f) if truthy(Some(f)) => Some(Falloff {
+                    start: get_num(f, "start").ok_or(format!("{where_}: falloff needs start"))?,
+                    end: get_num(f, "end").ok_or(format!("{where_}: falloff needs end"))?,
+                    min: get_num(f, "min").unwrap_or(0.0),
+                }),
+                _ => None,
+            })
+        };
         Ok(match kind.as_str() {
+            "cone" => Step::Cone(ConeDef {
+                range: get_num(body, "range").ok_or(format!("{where_}: cone needs range"))?,
+                angle: get_num(body, "angle").unwrap_or(30.0),
+                affects: affects(body)?,
+                falloff: falloff_of(body)?,
+                hits: HitLists::parse(body, entity_names, where_)?,
+            }),
+            "if" => {
+                let branch = |key: &str| -> Result<Vec<Step>, String> {
+                    match get(body, key) {
+                        Some(steps) if truthy(Some(steps)) => Step::parse_list(Some(steps), entity_names, &format!("{where_}.{key}")),
+                        _ => Ok(Vec::new()),
+                    }
+                };
+                Step::If { when: parse_when(get(body, "when"), where_)?, do_: branch("do")?, else_: branch("else")? }
+            }
             "ray" => Step::Ray(RayDef {
                 range: get_num(body, "range").ok_or(format!("{where_}: ray needs range"))?,
                 radius: get_num(body, "radius"),
@@ -642,6 +871,19 @@ pub struct AbilityDef {
     pub steps: Vec<Step>,
     /// The entity that exists only while this ability's button is held, if any.
     pub held: Option<usize>,
+    /// The forms this ability exists in (`base` is the hero in no form). None: all of them.
+    pub forms: Option<Vec<Name>>,
+    /// One of several abilities for its slot that the player picks between.
+    pub option: bool,
+    /// Held to build up, let go to fire.
+    pub charge: Option<Charge>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Charge {
+    pub max: f64,
+    pub min: f64,
+    pub speed_min: f64,
 }
 
 // ----------------------------------------------------------------- entities
@@ -652,6 +894,30 @@ pub enum Motion {
     Scripted,
     Ballistic,
     Walker,
+    /// Moves by itself: see `Behaviour`.
+    Seeker,
+}
+
+/// How a seeker moves. `mirror`: the opposite way to its owner. Otherwise it hunts.
+#[derive(Clone, Debug)]
+pub struct Behaviour {
+    pub mirror: bool,
+    pub speed: f64,
+    /// What to hunt, in order: true for things, false for heroes.
+    pub targets: Vec<bool>,
+    pub leash: f64,
+    pub reach: f64,
+    pub hover: f64,
+    pub strike: Option<(f64, Vec<EffectDef>)>,
+}
+
+/// One rule of a sensor's `on_enter`.
+#[derive(Clone, Debug)]
+pub struct EnterRule {
+    pub affects: u8,
+    pub effects: Vec<EffectDef>,
+    /// `then: destroy`: the entity is gone once this rule has fired.
+    pub destroy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -723,7 +989,7 @@ pub struct EntityDef {
     pub after_hit: Option<Name>,
     pub hits: HitLists,
     pub sensor: Option<ShapeDef>,
-    pub on_enter: Option<SensorFx>,
+    pub on_enter: Vec<EnterRule>,
     pub while_inside: Option<SensorFx>,
     pub on_tick: Option<SensorFx>,
     pub on_end: Option<Vec<Step>>,
@@ -738,6 +1004,11 @@ pub struct EntityDef {
     pub limit: Option<i64>,
     pub look: Option<String>,
     pub sound: Option<String>,
+    pub behaviour: Option<Behaviour>,
+    /// Seconds after it appears in which a hit on it is parried.
+    pub parry_window: Option<f64>,
+    /// Hides whoever is inside its sensor from the other team.
+    pub veil: bool,
 }
 
 impl EntityDef {
@@ -762,7 +1033,45 @@ impl EntityDef {
             None | Some("static") => Motion::Static,
             Some("scripted") => Motion::Scripted,
             Some("ballistic") => Motion::Ballistic,
+            Some("seeker") => Motion::Seeker,
             Some(other) => return Err(format!("{where_}: bad motion {other:?}")),
+        };
+        let enter_rule = |b: &Value, w: String| -> Result<EnterRule, String> {
+            Ok(EnterRule {
+                affects: sides(get(b, "affects")).unwrap_or(0),
+                effects: EffectDef::parse_list(get(b, "effects"), entity_names, &format!("{w}.effects"))?,
+                destroy: get_str(b, "then") == Some("destroy"),
+            })
+        };
+        let on_enter = match get(v, "on_enter") {
+            Some(Value::Sequence(rules)) => rules
+                .iter()
+                .enumerate()
+                .map(|(i, b)| enter_rule(b, format!("{where_}.on_enter[{i}]")))
+                .collect::<Result<Vec<_>, String>>()?,
+            Some(b) if truthy(Some(b)) => vec![enter_rule(b, format!("{where_}.on_enter"))?],
+            _ => Vec::new(),
+        };
+        let behaviour = match get(v, "behaviour") {
+            Some(b) if truthy(Some(b)) => Some(Behaviour {
+                mirror: get_str(b, "mode") == Some("mirror"),
+                speed: get_num(b, "speed").unwrap_or(5.0),
+                targets: match get(b, "targets") {
+                    Some(Value::Sequence(t)) if !t.is_empty() => t.iter().map(|x| x.as_str() != Some("heroes")).collect(),
+                    _ => vec![false],
+                },
+                leash: get_num(b, "leash").unwrap_or(15.0),
+                reach: get_num(b, "reach").unwrap_or(2.0),
+                hover: get_num(b, "hover").unwrap_or(0.0),
+                strike: match get(b, "strike") {
+                    Some(st) if truthy(Some(st)) => Some((
+                        get_num(st, "every").ok_or(format!("{where_}: strike needs `every`"))?,
+                        EffectDef::parse_list(get(st, "effects"), entity_names, &format!("{where_}.behaviour.strike.effects"))?,
+                    )),
+                    _ => None,
+                },
+            }),
+            _ => None,
         };
         Ok(EntityDef {
             name: name(key),
@@ -779,7 +1088,7 @@ impl EntityDef {
             after_hit: get_str(v, "after_hit").map(name),
             hits: HitLists::parse(v, entity_names, where_)?,
             sensor: shape("sensor")?,
-            on_enter: fx("on_enter")?,
+            on_enter,
             while_inside: fx("while_inside")?,
             on_tick: fx("on_tick")?,
             on_end: match get(v, "on_end") {
@@ -797,6 +1106,9 @@ impl EntityDef {
             limit: get_num(v, "limit").map(|x| x as i64),
             look: get_str(v, "look").map(String::from),
             sound: get_str(v, "sound").map(String::from),
+            behaviour,
+            parry_window: get_num(v, "parry_window").filter(|w| *w != 0.0),
+            veil: truthy(get(v, "veil")),
         })
     }
 }
@@ -808,6 +1120,55 @@ pub struct Movement {
     pub walk_speed: f64,
     pub jump_height: f64,
     pub air_control: Option<f64>,
+    /// Metres per second up a wall the hero is pushing into.
+    pub wall_climb: Option<f64>,
+    /// Jumps the hero can make in the air.
+    pub air_jumps: Option<i64>,
+    /// Flying speed as a multiple of walking speed.
+    pub fly_speed: Option<f64>,
+    /// How far above where it last stood the hero can fly, and climb.
+    pub fly_height: Option<f64>,
+    pub climb_height: Option<f64>,
+}
+
+impl Movement {
+    fn parse(v: &Value) -> Result<Movement, String> {
+        Ok(Movement {
+            walk_speed: get_num(v, "walk_speed").ok_or("movement: needs walk_speed")?,
+            jump_height: get_num(v, "jump_height").ok_or("movement: needs jump_height")?,
+            air_control: get_num(v, "air_control"),
+            wall_climb: get_num(v, "wall_climb"),
+            air_jumps: get_num(v, "air_jumps").map(|x| x as i64),
+            fly_speed: get_num(v, "fly_speed"),
+            fly_height: get_num(v, "fly_height"),
+            climb_height: get_num(v, "climb_height"),
+        })
+    }
+
+    /// This movement with a form's `movement` block laid over it.
+    fn with(&self, over: Option<&Value>) -> Movement {
+        let Some(v) = over else { return self.clone() };
+        Movement {
+            walk_speed: get_num(v, "walk_speed").unwrap_or(self.walk_speed),
+            jump_height: get_num(v, "jump_height").unwrap_or(self.jump_height),
+            air_control: get_num(v, "air_control").or(self.air_control),
+            wall_climb: get_num(v, "wall_climb").or(self.wall_climb),
+            air_jumps: get_num(v, "air_jumps").map(|x| x as i64).or(self.air_jumps),
+            fly_speed: get_num(v, "fly_speed").or(self.fly_speed),
+            fly_height: get_num(v, "fly_height").or(self.fly_height),
+            climb_height: get_num(v, "climb_height").or(self.climb_height),
+        }
+    }
+}
+
+/// What a form changes about a hero, beyond which abilities it has.
+#[derive(Clone, Debug, Default)]
+pub struct FormDef {
+    pub duration: Option<f64>,
+    /// A health pool of the form's own; when it empties the form ends.
+    pub health: Option<f64>,
+    /// Statuses held for as long as the form lasts: (name, strength).
+    pub statuses: Vec<(Name, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -824,6 +1185,24 @@ pub struct HeroDef {
     pub movement: Movement,
     pub abilities: Vec<AbilityDef>,
     pub entities: Vec<EntityDef>,
+    /// The hero this definition is a form of: its own index, or the hero's if
+    /// this is "hero@form". Set by the loader.
+    pub root: usize,
+    /// The form's name, on a form's definition.
+    pub form: Option<Name>,
+    pub form_def: FormDef,
+    /// One per ability: true if this definition does not have it.
+    pub inactive: Vec<bool>,
+    /// The form a hero of this definition is in to begin with (and goes back to).
+    pub default_form: Option<Name>,
+    /// When the player may change which option a slot uses.
+    pub loadout_when: Vec<Cond>,
+    pub loadout_while_defeated: bool,
+    /// On the hero's own definition: its forms' definitions, to be given
+    /// indices of their own by the loader.
+    pub forms: Vec<HeroDef>,
+    /// On the hero's own definition: where the loader put each form (name, index in the pack).
+    pub form_ids: Vec<(Name, usize)>,
 }
 
 impl HeroDef {
@@ -850,7 +1229,10 @@ impl HeroDef {
         let mut abilities = Vec::new();
         for (key, ab) in entries(get(v, "abilities")) {
             let w = format!("abilities.{key}");
-            let slot = get_str(ab, "slot").and_then(Slot::parse).filter(|s| *s != Slot::Jump).ok_or(format!("{w}: unknown slot"))?;
+            let slot = get_str(ab, "slot")
+                .and_then(Slot::parse)
+                .filter(|s| *s != Slot::Jump && *s != Slot::Crouch)
+                .ok_or(format!("{w}: unknown slot"))?;
             let trig = get(ab, "trigger");
             let trigger = match trig {
                 Some(Value::String(s)) if s == "press" => Trigger::Press,
@@ -898,10 +1280,25 @@ impl HeroDef {
                 sound: get_str(ab, "sound").map(String::from),
                 steps,
                 held,
+                forms: match get(ab, "form") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Sequence(_)) => Some(names(get(ab, "form"))),
+                    Some(one) => Some(vec![name(&key_text(one))]),
+                },
+                option: truthy(get(ab, "option")),
+                charge: match get(ab, "charge") {
+                    Some(c) if truthy(Some(c)) => Some(Charge {
+                        max: get_num(c, "max").ok_or(format!("{w}: charge needs max"))?,
+                        min: get_num(c, "min").unwrap_or(0.0),
+                        speed_min: get_num(c, "speed_min").unwrap_or(1.0),
+                    }),
+                    _ => None,
+                },
             });
         }
         let height = get_num(body, "height").ok_or("body: needs a height")?;
-        Ok(HeroDef {
+        let loadout = get(v, "loadout");
+        let mut hero = HeroDef {
             id: get_str(v, "id").unwrap_or("").to_string(),
             name: get_str(v, "name").unwrap_or("").to_string(),
             role: get_str(v, "role").unwrap_or("").to_string(),
@@ -911,14 +1308,71 @@ impl HeroDef {
             eye_height: get_num(body, "eye_height").ok_or("body: needs an eye_height")?,
             mass: get_num(body, "mass").unwrap_or(80.0),
             hit_shapes: parse_hit_shapes(get(v, "hit_shapes"), "hit_shapes")?,
-            movement: Movement {
-                walk_speed: get_num(movement, "walk_speed").ok_or("movement: needs walk_speed")?,
-                jump_height: get_num(movement, "jump_height").ok_or("movement: needs jump_height")?,
-                air_control: get_num(movement, "air_control"),
-            },
+            movement: Movement::parse(movement)?,
             abilities,
             entities,
-        })
+            root: 0,
+            form: None,
+            form_def: FormDef::default(),
+            inactive: Vec::new(),
+            default_form: get(v, "default_form").filter(|x| truthy(Some(x))).map(|x| name(&key_text(x))),
+            loadout_when: parse_when(loadout.and_then(|l| get(l, "when")), "loadout.when")?,
+            loadout_while_defeated: loadout.and_then(|l| get(l, "while_defeated")).map(|x| truthy(Some(x))).unwrap_or(true),
+            forms: Vec::new(),
+            form_ids: Vec::new(),
+        };
+        // Every form is a definition of its own: the hero's, with the form's body, hit shapes
+        // and movement laid over it and a different set of abilities switched on.
+        // (`expand_forms` in heroshooter/packs.py.)
+        hero.inactive = hero.inactive_in("base", None);
+        for (fname, f) in entries(get(v, "forms")) {
+            let w = format!("forms.{fname}");
+            let keeps: Option<Vec<Slot>> = match get(f, "keeps") {
+                Some(Value::Sequence(k)) => Some(k.iter().filter_map(|x| x.as_str().and_then(Slot::parse)).collect()),
+                _ => None, // "all"
+            };
+            let fbody = get(f, "body");
+            let part = |key: &str, base: f64| fbody.and_then(|b| get_num(b, key)).unwrap_or(base);
+            let mut d = hero.clone();
+            d.id = format!("{}@{fname}", hero.id);
+            d.form = Some(name(&fname));
+            d.form_def = FormDef {
+                duration: get_num(f, "duration"),
+                health: get_num(f, "health").filter(|h| *h != 0.0),
+                statuses: entries(get(f, "statuses"))
+                    .into_iter()
+                    .map(|(k, x)| Ok((name(&k), num(x).ok_or(format!("{w}: status {k} needs a strength"))?)))
+                    .collect::<Result<_, String>>()?,
+            };
+            d.inactive = hero.inactive_in(&fname, keeps.as_deref());
+            d.movement = hero.movement.with(get(f, "movement"));
+            d.height = part("height", hero.height);
+            d.radius = part("radius", hero.radius);
+            d.eye_height = part("eye_height", hero.eye_height);
+            d.mass = part("mass", hero.mass);
+            if truthy(get(f, "hit_shapes")) {
+                d.hit_shapes = parse_hit_shapes(get(f, "hit_shapes"), &format!("{w}.hit_shapes"))?;
+            }
+            d.forms = Vec::new();
+            hero.forms.push(d);
+        }
+        Ok(hero)
+    }
+
+    /// Which abilities a form does NOT have: one flag per ability.
+    ///   - an ability that names forms exists only in those;
+    ///   - any other exists in every form, unless the form's `keeps` list leaves
+    ///     its slot out or a form-only ability uses the same slot.
+    fn inactive_in(&self, form: &str, keeps: Option<&[Slot]>) -> Vec<bool> {
+        let here = |ab: &AbilityDef| ab.forms.as_ref().is_some_and(|f| f.iter().any(|n| &**n == form));
+        let taken: Vec<Slot> = self.abilities.iter().filter(|ab| ab.slot != Slot::Passive && here(ab)).map(|ab| ab.slot).collect();
+        self.abilities
+            .iter()
+            .map(|ab| match &ab.forms {
+                Some(_) => !here(ab),
+                None => keeps.is_some_and(|k| !k.contains(&ab.slot)) || taken.contains(&ab.slot),
+            })
+            .collect()
     }
 
     pub fn ability_index(&self, key: &str) -> Option<usize> {

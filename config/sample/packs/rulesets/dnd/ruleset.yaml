@@ -1,0 +1,42 @@
+# DND ruleset: team deathmatch for the twelve class heroes (barbarian, fighter,
+# paladin, ranger, warlock, monk, rogue, wizard, bard, cleric, druid, sorcerer).
+#
+# `extends: standard` means everything not written here is the standard
+# ruleset's: its movement, its resources, its statuses, its scoring (this file
+# brings no script of its own, so the standard one is used). What this file
+# adds is bigger health pools to tune against, slower respawns, a third-person
+# camera, and the statuses these heroes need.
+
+schema: ruleset/1
+id: dnd
+extends: standard
+camera: third_person
+
+match:
+  score_to_win: 30
+  round_time: 480
+  respawn_time: 7
+  spawn_protection: 2.0
+  health_pack_amount: 125      # a map's `health` zones give this much
+
+resources:
+  ult_charge:
+    passive_gain: 8            # per second
+    gain_per_damage: 1
+    gain_per_healing: 1
+
+# What each status means is in heroshooter/stdlib/ruleset.py (and ruleset.rs).
+statuses:
+  vulnerable: {default_strength: 0.3}   # damage taken x (1 + strength)
+  silenced: {}                 # only plain attacks: primary, melee, reload
+  pacified: {}                 # no abilities at all; can still move
+  channeling: {}               # cannot move or act (a caster holding a spell)
+  parrying: {}                 # what enemies do to this hero is turned aside; raises a `parried` event
+  marked: {default_strength: 0.25}      # the hero who applied it deals x (1 + strength) to this one
+  charmed: {}                  # treats the hero who applied it as an ally
+  flying: {}                   # free flight: forward is where you look, jump rises, crouch sinks
+  blinded: {}                  # is told about nobody but itself
+  deafened: {}                 # hears nothing
+  inspired: {default_strength: 0.3}     # steadier aim: wider shots, larger swings
+  mocked: {default_strength: 0.3}       # worse aim: shots scatter, swings shrink
+  sneak_attack: {}             # a marker with no rule of its own; the rogue's dagger asks for it

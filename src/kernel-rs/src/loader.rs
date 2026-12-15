@@ -523,6 +523,20 @@ pub fn load_build_with(build_path: &Path, options: &LoadOptions) -> Result<Pack,
             .filter(|n| !n.starts_with('_'))
             .collect();
         rest.sort();
+        // Only the heroes made for this ruleset: those whose `tuned_for.ruleset` is the nearest
+        // ruleset in this one's family that any hero file names (a hero that names none always
+        // counts). So a pack can hold several rosters, each for its own ruleset, side by side.
+        let tuned: Vec<Option<String>> = rest
+            .iter()
+            .map(|hid| {
+                let file = load_yaml(&root.join("heroes").join(format!("{hid}.yaml"))).ok()?;
+                get(&file, "tuned_for").and_then(|t| get_str(t, "ruleset")).map(String::from)
+            })
+            .collect();
+        if let Some(home) = rules.family.iter().find(|f| tuned.iter().any(|t| t.as_deref() == Some(f.as_str()))) {
+            let mut keep = tuned.iter().map(|t| t.is_none() || t.as_deref() == Some(home.as_str()));
+            rest.retain(|_| keep.next().unwrap());
+        }
         groups.push((None, rest));
     }
     for (team, ids) in groups {
@@ -580,6 +594,18 @@ pub fn load_build_with(build_path: &Path, options: &LoadOptions) -> Result<Pack,
         }
         if let Some(team) = team {
             teams.push((team.clone(), members));
+        }
+    }
+    // Every form of a hero is a definition of its own, after all the heroes (so a hero's index
+    // is what it was before forms existed). `root` points a form back at its hero.
+    for i in 0..heroes.len() {
+        heroes[i].root = i;
+        for mut form in std::mem::take(&mut heroes[i].forms) {
+            form.root = i;
+            let fname = form.form.clone().expect("a form's definition has the form's name");
+            let at = heroes.len();
+            heroes[i].form_ids.push((fname, at));
+            heroes.push(form);
         }
     }
     for (hid, _) in entries(Some(tweaks)) {

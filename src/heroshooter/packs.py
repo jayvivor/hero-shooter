@@ -120,8 +120,58 @@ def normalize_hero(hdef):
         for step in ab["do"]:
             if isinstance(step, dict) and "deploy" in step and step["deploy"].get("while_held"):
                 ab["_held"] = step["deploy"]["entity"]
+        if isinstance(ab.get("form"), str):
+            ab["form"] = [ab["form"]]
     hdef.setdefault("entities", {})
     return hdef
+
+
+def expand_forms(hid, hdef):
+    """A hero file as hero definitions: the hero itself under its id, and one
+    more per form under "id@form". A form's definition is the hero's with the
+    form's body, hit shapes and movement laid over it, and a different set of
+    abilities switched on (`_inactive` names the ones that are off).
+
+    Which abilities a form has:
+      - an ability that names forms (`form: [bear]`) exists only in those
+        (`base` is the hero in no form);
+      - any other ability exists in every form, unless the form's `keeps`
+        list leaves its slot out, or a form-only ability uses the same slot.
+    """
+    forms = hdef.get("forms") or {}
+    abilities = hdef["abilities"]
+
+    def inactive(fname, fdef):
+        keeps = fdef.get("keeps", "all")
+        taken = {ab["slot"] for ab in abilities.values()
+                 if ab["slot"] != "passive" and fname in (ab.get("form") or ())}
+        off = set()
+        for name, ab in abilities.items():
+            only = ab.get("form")
+            if only is not None:
+                if fname not in only:
+                    off.add(name)
+            elif (keeps != "all" and ab["slot"] not in keeps) or ab["slot"] in taken:
+                off.add(name)
+        return frozenset(off)
+
+    hdef["root"] = hid
+    hdef["form"] = None
+    hdef["form_def"] = {}
+    hdef["_inactive"] = inactive("base", {})
+    out = {hid: hdef}
+    for fname, fdef in forms.items():
+        d = dict(hdef)
+        d["id"] = f"{hid}@{fname}"
+        d["form"] = fname
+        d["form_def"] = fdef
+        d["_inactive"] = inactive(fname, fdef)
+        d["movement"] = dict(hdef["movement"], **(fdef.get("movement") or {}))
+        d["body"] = dict(hdef["body"], **(fdef.get("body") or {}))
+        if fdef.get("hit_shapes"):
+            d["hit_shapes"] = fdef["hit_shapes"]
+        out[d["id"]] = d
+    return out
 
 
 def _turn(yaw_deg, x, z):
@@ -376,6 +426,9 @@ def load_build(build_path):
     pack.ruleset_cfg = cfg
     script = cfg.get("script")
     if script:
+        # the script belongs to whichever ruleset in the family has it: a ruleset that only
+        # extends another (new numbers and statuses, the same rules) brings no script of its own
+        rdir = next((pack.root / "rulesets" / r for r in family if (pack.root / "rulesets" / r / script).exists()), rdir)
         module = load_module(rdir / script, f"ruleset_{rid}")
         cls = getattr(module, cfg.get("class", "PackRuleset"), None)
         if cls is None:
@@ -421,7 +474,7 @@ def load_build(build_path):
             tuned = (hdef.get("tuned_for") or {}).get("ruleset")
             if tuned and tuned not in family:
                 pack.notices.append(f"{hid} was tuned for ruleset {tuned!r}, not {rid!r}")
-            pack.heroes[hid] = normalize_hero(hdef)
+            pack.heroes.update(expand_forms(hid, normalize_hero(hdef)))
     for hid in tweaks:
         if hid not in pack.heroes:
             pack.notices.append(f"tweaks for {hid!r} ignored: that hero is not in this build")
@@ -483,9 +536,14 @@ def check_all_heroes(pack_root, ruleset_id="standard"):
             scripts[path.stem] = load_module(path, f"hero_script_{path.stem}")
     sounds = set(load_sound_list(root)) or None
     report = {}
+    rules = {ruleset_id: cfg}
     for path in sorted((root / "heroes").glob("*.yaml")):
         data = load_yaml(path)
-        errors = check_hero(path.name, data, cfg, scripts, sounds)
+        # a hero is checked against the ruleset it says it was made for, when that ruleset is here
+        tuned = ((data or {}).get("tuned_for") or {}).get("ruleset") if isinstance(data, dict) else None
+        if tuned and tuned not in rules and (root / "rulesets" / str(tuned) / "ruleset.yaml").exists():
+            rules[tuned] = load_ruleset_cfg(root, tuned)[0]
+        errors = check_hero(path.name, data, rules.get(tuned, cfg), scripts, sounds)
         if not path.name.startswith("_") and isinstance(data, dict) and data.get("id") != path.stem:
             errors.append(f"{path.name}: id {data.get('id')!r} does not match the file name")
         report[path.name] = errors
@@ -498,7 +556,7 @@ def create_world(pack, seed=0, player=None):
     """Make a world from a pack. `player` is the hero id the human controls;
     every other hero is a bot. Returns (world, player hero entity or None)."""
     from . import stdlib
-    from .stdlib import abilities, bots
+    from .stdlib import abilities, bots, forms
 
     cfg = pack.ruleset_cfg
     world = World(tick_rate=int(cfg.get("tick_rate", 60)),
@@ -530,6 +588,7 @@ def create_world(pack, seed=0, player=None):
                 player_hero = hero
             pack.ruleset.init_hero(world, hero, hdef)
             abilities.init_hero(world, hero, hdef)
+            forms.init_hero(world, hero, hdef)
             bots.init_hero(world, hero, hdef)
     if player and player_hero is None:
         raise PackError(f"hero {player!r} is not in this build")

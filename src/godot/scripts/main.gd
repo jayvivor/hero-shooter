@@ -29,6 +29,9 @@ const Lobby := preload("res://scripts/lobby.gd")
 @export var volume := 0.8
 
 const CAMERAS := ["first_person", "third_person", "top_down"]
+# The keys of the buttons beyond the first seven. (V changes the camera, so melee is F.)
+const MORE_KEYS := {KEY_F: "melee", KEY_C: "ability_3", KEY_X: "ability_4", KEY_Z: "ability_5", KEY_G: "ability_6",
+		KEY_T: "ability_7", KEY_B: "ability_8", KEY_Y: "interact"}
 const FOV := 60.0                      # vertical; about 90 degrees across on a wide screen
 
 enum Net { IDLE, CONNECTING, WAITING_FOR_SERVER, CONNECTED, FAILED }
@@ -470,6 +473,7 @@ func _on_state(msg: Dictionary) -> void:
 			var who = players.get(str(id))
 			view.setup(id, hello["heroes"].get(str(h["def"]), {}), str(h["team"]),
 					("%s  (%s)" % [str(h["name"]), str(who)]) if who != null else str(h["name"]), pack_root)
+			view.all_heroes = hello["heroes"]      # a form can be another hero's (a polymorph)
 			hero_views[id] = view
 		h["revealed"] = revealed.has(h["id"])
 		view.apply_state(h, fresh)
@@ -478,8 +482,14 @@ func _on_state(msg: Dictionary) -> void:
 			(hero_views[id] as Node3D).queue_free()
 			hero_views.erase(id)
 			hero_states.erase(id)
+	var me = msg.get("you")
+	things.my_team = str(me["team"]) if me != null else ""
+	things.hero_states = hero_states               # for anything drawn as the hero that made it
+	things.hero_infos = hello["heroes"]
 	things.apply_state(msg["things"])
 	things.apply_swings(msg["heroes"])
+	if me == null or me.get("loadout") == null:
+		hud.loadout_shown = false
 	objectives.apply(msg.get("objective"), hero_views)
 	areas.apply(msg.get("areas"))
 	if not got_first_state:
@@ -531,6 +541,9 @@ func _on_event(ev: Dictionary) -> void:
 		"hit":
 			hud.hit_flash = 0.18
 			hud.hit_crit = bool(ev["crit"])
+		"parried":
+			if hero_views.has(int(ev["id"])):
+				things.add_burst((hero_views[int(ev["id"])] as HeroView).position + Vector3(0, 1.1, 0), 0.9, Color8(255, 240, 190), "gold")
 		"respawned":
 			if int(ev["id"]) == my_id:
 				yaw = float(ev["yaw"])
@@ -616,6 +629,9 @@ static func _sum(values: Array) -> int:
 # ------------------------------------------------------------------ camera
 func _target_id() -> int:
 	if my_id >= 0:
+		var you = state.get("you")
+		if you != null and you.get("view") != null and hero_views.has(int(you["view"])):
+			return int(you["view"])                # moving another hero (a polymorph): the camera goes with it
 		return my_id
 	var ids := hero_views.keys()
 	if ids.is_empty():
@@ -644,11 +660,13 @@ func _update_camera() -> void:
 		return
 	var view: HeroView = hero_views[id]
 	var hs: Dictionary = hero_states[id]
-	var own := id == my_id
+	var you = state.get("you")
+	# the camera turns with the mouse, unless somebody else is moving this hero (it has been polymorphed)
+	var own := my_id >= 0 and not (you != null and bool(you.get("driven", false)))
 	var cam_yaw := yaw if own else -view.rotation.y
 	var cam_pitch := pitch if own else float(hs["pitch"])
 	var alive := bool(hs["alive"])
-	var eye := view.position + Vector3(0, float(view.info.get("eye_height", 1.6)), 0)
+	var eye := view.position + Vector3(0, float(view.info.get("eye_height", 1.6)) * view.form_scale, 0)
 	var fwd := Vector3(-sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch))
 	hud.following = "" if own else str(hs["name"])
 	audio.set_listener(eye, PI - cam_yaw)
@@ -664,7 +682,7 @@ func _update_camera() -> void:
 		camera.global_position = eye
 	else:                                          # third person, also used while defeated
 		var back := (-fwd + Vector3(0, 0.22, 0)).normalized()
-		var dist := 2.9 * view.height                # far enough back to see the whole hero
+		var dist := 2.9 * view.height * maxf(view.form_scale, 0.6)   # far enough back to see the whole hero
 		var hit := map_view.ray_hit(eye, back, dist + 0.3)
 		if hit < dist + 0.3:
 			dist = maxf(0.6, hit - 0.3)
@@ -697,10 +715,25 @@ func _unhandled_input(event: InputEvent) -> void:
 					audio.toggle()
 			KEY_M:
 				_capture_mouse(not mouse_captured)
+			KEY_P:                                 # the Prepare menu: which option each slot uses
+				var you = state.get("you")
+				hud.loadout_shown = not hud.loadout_shown and my_id >= 0 and you != null and you.get("loadout") != null
+			KEY_UP:
+				if hud.loadout_shown:
+					hud.loadout_row -= 1
+			KEY_DOWN:
+				if hud.loadout_shown:
+					hud.loadout_row += 1
 			KEY_RIGHT:
-				follow += 1
+				if hud.loadout_shown:
+					_change_option(1)
+				else:
+					follow += 1
 			KEY_LEFT:
-				follow -= 1
+				if hud.loadout_shown:
+					_change_option(-1)
+				else:
+					follow -= 1
 			KEY_ENTER, KEY_KP_ENTER:
 				var ended: bool = replay != null and state.has("replay") and bool(state["replay"]["ended"])
 				if not state.is_empty() and (str(state["match"]["phase"]) == "over" or ended):
@@ -723,6 +756,25 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_COMMA:
 				if replay != null:
 					_send({"type": "seek", "by": -10.0})
+
+
+func _change_option(step: int) -> void:
+	## In the Prepare menu: give the chosen slot its next (or previous) option.
+	## The server decides whether it may change right now.
+	var you = state.get("you")
+	if you == null or you.get("loadout") == null:
+		return
+	var rows: Array = you["loadout"]["slots"]
+	if rows.is_empty():
+		return
+	var row: Dictionary = rows[posmod(hud.loadout_row, rows.size())]
+	var options: Array = row["options"]
+	var at := 0
+	for i in options.size():
+		if str(options[i][0]) == str(row.get("picked")):
+			at = i
+	var pick: Array = options[posmod(at + step, options.size())]
+	_send({"type": "choose", "slot": str(row["slot"]), "ability": str(pick[0])})
 
 
 func _send_speed() -> void:
@@ -751,7 +803,7 @@ func _send_input() -> void:
 	var mz := fwd
 	if mode == "top_down":
 		# the cursor aims; W is up the screen, which is north
-		var view: HeroView = hero_views[my_id]
+		var view: HeroView = hero_views.get(_target_id(), hero_views[my_id])
 		var mouse := get_viewport().get_mouse_position()
 		var origin := camera.project_ray_origin(mouse)
 		var dir := camera.project_ray_normal(mouse)
@@ -783,6 +835,11 @@ func _send_input() -> void:
 		buttons.append("reload")
 	if Input.is_physical_key_pressed(KEY_SPACE):
 		buttons.append("jump")
+	if Input.is_physical_key_pressed(KEY_CTRL):
+		buttons.append("crouch")
+	for key in MORE_KEYS:                          # the buttons beyond the first seven
+		if Input.is_physical_key_pressed(key):
+			buttons.append(MORE_KEYS[key])
 	_send({"type": "input", "mx": mx, "mz": mz, "yaw": yaw, "pitch": pitch, "buttons": buttons})
 
 

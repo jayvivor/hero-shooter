@@ -360,6 +360,12 @@ class Audio:
         elif name == "objective":
             if ev.get("sound"):
                 self.play(ev["sound"])
+        elif name == "noise":           # something that keeps making a sound: a decoy's footsteps
+            self.play(ev["sound"], ev["pos"], ev["id"])
+        elif name == "parried":
+            hero = ents.get(ev["hero"])
+            if hero is not None:
+                self.play("block", hero.pos, hero.id)
         elif name == "round_started":
             self.play("round_start")
         elif name == "round_over":

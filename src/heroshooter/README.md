@@ -173,6 +173,7 @@ block it. In King of the Hill each bot walks to its own spot on the hill.
 | --- | --- | --- |
 | `config/builds/default.yaml` (and `ctf`, `koth`) | Bolt, Cinder, Shiv, Gravehook, Marrow, Vesper, Barkeep, Tagalong, Tombstone, Sir Block, Brute, Ram | KayKit character models, animated |
 | `config/builds/original.yaml` | Shooterman, Arso, The Glove, Mr. Wright, Necrotica, L'Hopital, Garden Guardian, Vell Crow, Cold Shoulder, Body Block, Beefy Boi, Bouncer | drawn from their hit shapes |
+| `config/builds/dnd.yaml` | Barbarian, Fighter, Paladin, Ranger, Warlock, Monk, Rogue, Wizard, Bard, Cleric, Druid, Sorcerer | KayKit models, recoloured (see "The dnd build") |
 
     python -m heroshooter play --build ../config/builds/original.yaml
 
@@ -202,6 +203,42 @@ The new heroes stand at the models' own size: about 2.2 m for a standard hero,
 heights and melee reach are sized to match. The first twelve are unchanged at
 about 1.8 m.
 
+## The dnd build
+
+    python -m heroshooter godot --build ../config/builds/dnd.yaml
+    python -m heroshooter sim --build ../config/builds/dnd.yaml --seed 1 -v
+
+Twelve heroes after the D&D classes, tuned for their own ruleset
+(`config/packs/rulesets/dnd`, which extends the standard one: more health,
+more healing, a melee and an ultimate on every hero, third person by default).
+Their files sit in the same `heroes` folder as the others; a hero file says
+which ruleset it is tuned for, and a build only ever fields heroes it names.
+
+What these heroes needed, and every hero file can now use (each is explained
+in `config/packs/heroes/_template.yaml`):
+
+| In a hero file | What it does | Used by |
+| --- | --- | --- |
+| `forms:` and `form:` on an ability | A hero has several shapes, each with its own abilities, body, speed, health or held statuses. Being in a form can run out, be left, or be broken by damage | Barbarian's rage, Fighter's three weapons, Druid's wild shapes and elementals, Sorcerer's metamagic, Warlock's invocations |
+| `option: true` and `loadout:` | Several abilities share one slot and the player prepares one of them (the Prepare menu, P) | Wizard's spells, Druid's shape and element |
+| `kit:` effect | Change form, step through forms, set or start a cooldown, or take over another hero (`possess`) | Fighter's swap, Action Surge, Polymorph |
+| `custom:` effect | A named rule in the ruleset: `revive`, `shared_heal` | Cleric |
+| `when:` on a step, an effect or the loadout | Only if a condition holds: health, statuses, form, in the air, looking down, the target moving or looking at you, a mark | Rogue's Sneak Attack, Monk, Ranger's mark, Sorcerer's recovery |
+| `if:` step, `cone:` step | Branch inside an ability; hit everything in a cone, weaker with distance | Paladin, Wizard's Burning Hands, Bard |
+| `trigger: release` with `charge:` | Hold to draw, let go to shoot: damage and speed grow with the draw | Ranger's longbow |
+| `to: attacker` or `to: mark`, `at: attacker` | Effects aimed at whoever just hit you, or at your marked target | Hellish Rebuke, Hunter's Mark |
+| `move: {kind: teleport, point: aim}` | Blink to where you look | Misty Step |
+| entities: `motion: seeker`, `veil`, `looks_like: owner`, `parry_window`, `on_enter` lists, `grid:` | Summons that hunt, clouds nobody sees into, illusions of their maker, fields of several things | Spiritual Weapon, Hunger of Hadar, Mirror Image, Spike Growth |
+| movement: `wall_climb`, `air_jumps`, flying (status `flying`) | Run up walls, jump in the air, fly (forward is where you look; Space up, Ctrl down). Climbing stops 8 m and flight 10 m above where the hero last stood, unless the file says (`climb_height`, `fly_height`) | Monk, Druid's hawk, Wizard's Fly, Sorcerer's wings |
+
+New statuses, defined by the dnd ruleset and understood by the standard rules:
+vulnerable, silenced, pacified, channeling, parrying, marked, charmed, flying,
+blinded, deafened, inspired, mocked.
+
+The made-up parts (the ultimates the list did not give, and the whole Sorcerer)
+and every number are first drafts. `python -m heroshooter sim --build
+../config/builds/dnd.yaml` plays bot matches to see how they do.
+
 ## Controls
 
 | Key | Action |
@@ -210,8 +247,12 @@ about 1.8 m.
 | mouse | aim |
 | left / right mouse | primary / secondary (hold the primary to keep firing) |
 | Shift, E, Q | ability 1, ability 2, ultimate |
+| F | melee |
+| C | ability 3 (and X, Z, G, T, B for abilities 4 to 8, Y to interact: no hero uses these yet) |
+| P | the Prepare menu, on a hero with options: UP / DOWN choose a slot, LEFT / RIGHT change what it uses (Godot view) |
+| Ctrl | down, while flying |
 | R | reload |
-| Space | jump |
+| Space | jump (up, while flying) |
 | V | switch camera: first person, third person, top-down |
 | H | show hit shapes instead of models (pygame view only) |
 | N | sound on or off |
@@ -343,14 +384,24 @@ Bots and dice rolls repeat by themselves. Two things follow:
   kernel (`world.rng`), time from the game clock, and anything remembered
   goes in `state`. Nothing enforces this until the script sandbox exists.
 
-**Seat replays (version 3).** The server writes version 2 files, which name
-a player by the hero they play. That cannot describe a match with the same
-hero twice. A version 3 file names a player by seat (`blue:0` is the first
-hero on blue, `red:2` the third on red) and carries its own `teams`, so the
-match need not be the one the build file lists. These files come from outside
-the server (training runs, through `replay.save_seat_replay`) and are listed,
-checked and watched with the same commands. A file can name the seat a view
-should open on (`follow`) and a short `note` shown in the list.
+**Seat replays.** The server writes files that name a player by the hero
+they play. That cannot describe a match with the same hero twice. A seat
+replay names a player by seat (`blue:0` is the first hero on blue, `red:2`
+the third on red) and carries its own `teams`, so the match need not be the
+one the build file lists. These files come from outside the server (training
+runs, through `replay.save_seat_replay`) and are listed, checked and watched
+with the same commands. A file can name the seat a view should open on
+(`follow`) and a short `note` shown in the list.
+
+**Versions.** There are sixteen buttons now (the seven there were, then
+melee, ability 3 to 8, crouch and interact). Files written now are version 4
+(players by hero) and version 5 (by seat): they store two bytes of buttons
+per record, list the button names in the header, and record every change of
+a slot's option (`choices`). The reader matches buttons by name, so a file
+stays readable if buttons are added or reordered again; a button it does not
+know is left out and mentioned. Versions 1 to 3 (one byte, the first seven
+buttons) are read exactly as before: `tests/replay_versions_test.py` reads a
+real file of each.
 
 One four-player round recorded in a Python 3.12 container replayed
 identically on Python 3.13 on the same computer. Different hardware is still
@@ -391,7 +442,14 @@ list), then one `state` per tick, 60 a second: where everyone is, what they
 are doing, the events of that tick. Most of a `state` is the same for every
 view and is built once; each view also gets its own hero's numbers, its own
 hit markers and its own sounds. A view sends back only requests (take this
-hero, I am ready) and its player's input.
+hero, I am ready, prepare this spell: `choose`) and its player's input.
+
+What a view is told is also what its player is allowed to know. A blinded
+hero's view is sent nobody but itself, an enemy inside another team's veil is
+left out, and a deafened hero's view gets no sounds. A hero in a form carries
+`form` (whose form, and which), and `hello` says how each form looks. A
+player moving another hero (a polymorph) is told which one to follow (`view`)
+and shown that body's abilities; the one being moved is told so (`driven`).
 
 This is deliberately the simplest thing that works: readable JSON over a
 local socket, with everything sent every tick and no prediction. It is the
@@ -429,11 +487,16 @@ mid-round (there is a test for it).
     python tests/server_test.py       the game server, used the way a view uses it
     python tests/multiplayer_test.py  a lobby, three players, joining and leaving mid-round
     python tests/modes_test.py        the rules of Capture the Flag and King of the Hill
-    python tests/seat_replay_test.py  version 3 replays: seats, own teams, the same hero on both sides
+    python tests/seat_replay_test.py  seat replays: seats, own teams, the same hero on both sides
+    python tests/replay_versions_test.py  files written by versions 1, 2 and 3 still read as they were written
+    python tests/dnd_test.py          one scene per mechanic of the dnd heroes, a recorded match, and every view message
     python tests/view_smoke.py        draws every pygame screen without a window
 
 The Godot view has no automated test. It was run here against the kernel
-under software rendering, and its screens were checked by eye.
+under software rendering, and its screens were checked by eye. (The dnd
+additions were run without a screen only: no script errors through forms,
+blindness, a polymorph from both sides, veils, illusions and the Prepare
+menu, but nobody has looked at them.)
 
 ## What is not here yet
 

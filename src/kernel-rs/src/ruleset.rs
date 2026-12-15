@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::contracts::{submit, Effect, Outcome};
 use crate::defs::*;
+use crate::forms;
 use crate::nav::NavGrid;
 use crate::things;
 use crate::vecm::{hypot, pymax, pymin, pymod, radians, PI, V3};
@@ -364,11 +365,84 @@ pub fn strength(e: &Entity, name: &str) -> f64 {
 }
 
 pub fn can_act(e: &Entity) -> bool {
-    !has_status(e, "stunned")
+    !(has_status(e, "stunned") || has_status(e, "channeling"))
 }
 
 pub fn can_move(e: &Entity) -> bool {
-    !(has_status(e, "stunned") || has_status(e, "rooted"))
+    !(has_status(e, "stunned") || has_status(e, "rooted") || has_status(e, "channeling"))
+}
+
+/// May this hero use the ability in this slot? `silenced` leaves only plain
+/// attacks; `pacified` leaves nothing (but the hero can still move).
+pub fn can_use(e: &Entity, slot: Slot) -> bool {
+    if has_status(e, "pacified") {
+        return false;
+    }
+    matches!(slot, Slot::Primary | Slot::Melee | Slot::Reload) || !has_status(e, "silenced")
+}
+
+/// How a hero's statuses change its aim: (metres added to the width of its
+/// shots, degrees of scatter added to them). `inspired` steadies, `mocked`
+/// rattles; their strengths cancel.
+pub fn aim_change(e: &Entity) -> (f64, f64) {
+    let net = strength(e, "inspired") - strength(e, "mocked");
+    if net == 0.0 {
+        (0.0, 0.0)
+    } else if net > 0.0 {
+        (0.5 * net, 0.0)
+    } else {
+        (0.0, 5.0 * -net)
+    }
+}
+
+/// A melee shape, made larger by `inspired` and smaller by `mocked`.
+pub fn swing_shape(e: &Entity, shape: &ShapeDef) -> ShapeDef {
+    let net = strength(e, "inspired") - strength(e, "mocked");
+    let mut out = shape.clone();
+    if net == 0.0 {
+        return out;
+    }
+    let k = pymax(0.25, 1.0 + net);
+    out.size = out.size.map(|s| [s[0] * k, s[1] * k, s[2] * k]);
+    out.radius = out.radius.map(|r| r * k);
+    out.height = out.height.map(|h| h * k);
+    out
+}
+
+/// A hero turned something aside. Reported once per attacker per tick,
+/// however many effects that one blow carried.
+pub fn note_parry(world: &mut World, hero: u32, attacker: u32) {
+    let tick = world.tick;
+    let Some(h) = world.ent_mut(hero).and_then(|e| e.hero.as_mut()) else { return };
+    if h.parry_seen.0 != tick || h.parry_seen.1.is_empty() {
+        h.parry_seen = (tick, Vec::new());
+    }
+    if h.parry_seen.1.contains(&attacker) {
+        return;
+    }
+    h.parry_seen.1.push(attacker);
+    world.emit(Event::Parried { hero, attacker });
+}
+
+/// The heroes a team cannot see: those standing inside another team's veil.
+/// A team that has a reveal sees everyone.
+pub fn hidden_from(world: &World, team: Option<u8>) -> Vec<u32> {
+    let mut hidden = Vec::new();
+    if world.m.revealed(team) {
+        return hidden;
+    }
+    for id in world.thing_ids() {
+        let e = &world.entities[&id];
+        if e.team.is_none() || e.team == team || !e.t().veil {
+            continue;
+        }
+        for hid in &e.t().inside {
+            if world.ent(*hid).is_some_and(|h| h.kind == Kind::Hero && h.team != team) && !hidden.contains(hid) {
+                hidden.push(*hid);
+            }
+        }
+    }
+    hidden
 }
 
 pub fn move_speed_scale(e: &Entity) -> f64 {
@@ -415,6 +489,13 @@ pub fn review(world: &World, eff: &mut Effect) {
                 eff.cancel("friendly fire is off");
                 return;
             }
+            if inst.kind == Kind::Hero && inst.id != target.id {
+                let source = target.id;
+                if inst.h().statuses.iter().any(|(n, s)| &**n == "charmed" && s.source == source) {
+                    eff.cancel("charmed");
+                    return;
+                }
+            }
         }
         let critical = eff.hit.as_ref().is_some_and(|h| h.tags.iter().any(|t| &**t == "critical"));
         if critical && !eff.has_tag(STATUS_TAG) {
@@ -427,15 +508,42 @@ pub fn review(world: &World, eff: &mut Effect) {
 }
 
 /// Step 4: the target's statuses can change the effect.
-pub fn target_modify(world: &World, eff: &mut Effect) {
+pub fn target_modify(world: &mut World, eff: &mut Effect) {
+    let parried = {
+        let target = &world.entities[&eff.target];
+        target.kind == Kind::Hero
+            && eff.instigator != eff.target
+            && matches!(eff.kind, EffectKind::Damage | EffectKind::Status | EffectKind::Move)
+            && !eff.has_tag(STATUS_TAG)
+            && has_status(target, "parrying")
+            && world.ent(eff.instigator).is_some_and(|inst| inst.team != target.team)
+    };
+    if parried {
+        eff.cancel("parried");
+        note_parry(world, eff.target, eff.instigator);
+        return;
+    }
     let target = &world.entities[&eff.target];
     if eff.kind == EffectKind::Damage {
         if has_status(target, "invulnerable") {
             eff.cancel("invulnerable");
-        } else if has_status(target, "damage_resist") {
-            let k = pymax(0.0, 1.0 - strength(target, "damage_resist"));
-            if let EffectBody::Damage { amount } = &mut eff.body {
-                *amount *= k;
+            return;
+        }
+        let status_tick = eff.has_tag(STATUS_TAG);
+        let instigator = eff.instigator;
+        if let EffectBody::Damage { amount } = &mut eff.body {
+            if has_status(target, "damage_resist") {
+                *amount *= pymax(0.0, 1.0 - strength(target, "damage_resist"));
+            }
+            if has_status(target, "vulnerable") {
+                *amount *= 1.0 + strength(target, "vulnerable");
+            }
+            if target.kind == Kind::Hero && !status_tick {
+                if let Some((_, mark)) = target.h().statuses.iter().find(|(n, _)| &**n == "marked") {
+                    if mark.source == instigator {
+                        *amount *= 1.0 + mark.strength;
+                    }
+                }
             }
         }
     } else if eff.kind == EffectKind::Move && eff.instigator != eff.target && has_status(target, "unstoppable") {
@@ -452,7 +560,7 @@ pub fn apply(world: &mut World, eff: &Effect) -> Outcome {
         EffectBody::Move(mv) => walker::apply_move(world, eff, mv),
         EffectBody::Deploy(body) => {
             let pos = world.entities[&eff.target].pos;
-            let ctx = Ctx { hero: eff.instigator, source: eff.source, ability: eff.ability.clone(), pos: Some(pos), event: None };
+            let ctx = Ctx { hero: eff.instigator, source: eff.source, ability: eff.ability.clone(), pos: Some(pos), event: None, scale: 1.0, speed: 1.0 };
             let made = things::deploy(world, &ctx, body, Some(eff.target));
             Outcome::amount(if made.is_some() { 1.0 } else { 0.0 })
         }
@@ -468,8 +576,131 @@ pub fn apply(world: &mut World, eff: &Effect) -> Outcome {
             }
             Outcome::amount(duration)
         }
-        // kit and custom effects have no meaning in the base ruleset
-        EffectBody::Other => Outcome::blocked(),
+        EffectBody::Kit(kit) => apply_kit(world, eff, kit),
+        EffectBody::Custom(custom) => apply_custom(world, eff, custom),
+    }
+}
+
+/// Changes to what a hero is and can do: its form, its cooldowns, who drives it.
+fn apply_kit(world: &mut World, eff: &Effect, kit: &KitDef) -> Outcome {
+    let target = eff.target;
+    if world.entities[&target].kind != Kind::Hero {
+        return Outcome::blocked(); // only heroes have kits
+    }
+    let done = |ok: bool| Outcome::amount(if ok { 1.0 } else { 0.0 });
+    match kit {
+        KitDef::Form { name, duration } => done(forms::enter(world, target, name, None, *duration, false)),
+        KitDef::Cycle(names) => {
+            let now = forms::form_name(world, &world.entities[&target]);
+            let next = match names.iter().position(|n| *n == now) {
+                Some(i) => names[(i + 1) % names.len()].clone(),
+                None => match names.first() {
+                    Some(n) => n.clone(),
+                    None => return Outcome::blocked(),
+                },
+            };
+            done(forms::enter(world, target, &next, None, None, false))
+        }
+        KitDef::Cooldown { ability, set, start } => {
+            let pack = world.pack.clone();
+            let e = world.ent_mut(target).unwrap();
+            let hdef = &pack.heroes[e.h().def];
+            let Some(i) = hdef.ability_index(ability) else { return Outcome::blocked() };
+            let cd = if *start { hdef.abilities[i].cooldown } else { *set };
+            e.h_mut().ab[i].cd = cd;
+            Outcome::amount(cd)
+        }
+        KitDef::Possess { form, duration } => {
+            let driver = eff.instigator;
+            if !world.ent(driver).is_some_and(|d| d.kind == Kind::Hero) || !forms::possess(world, driver, target, form, *duration) {
+                return Outcome::blocked();
+            }
+            let held = world.entities[&target].h().form.as_ref().and_then(|f| f.time).unwrap_or(3600.0);
+            let st = Status { time: held, strength: 1.0, tick: 0.0, source: driver, ability: eff.ability.clone() };
+            let h = world.ent_mut(driver).unwrap().h_mut();
+            match h.statuses.iter_mut().find(|(n, _)| &**n == "channeling") {
+                Some((_, cur)) => *cur = st,
+                None => h.statuses.push((name("channeling"), st)),
+            }
+            Outcome::amount(1.0)
+        }
+        KitDef::Unknown => Outcome::blocked(),
+    }
+}
+
+/// `custom`: effects with rules of their own.
+fn apply_custom(world: &mut World, eff: &Effect, custom: &CustomDef) -> Outcome {
+    let (team, at) = {
+        let target = &world.entities[&eff.target];
+        (target.team, target.pos)
+    };
+    match custom {
+        // Defeated allies of the target within `radius` of it stand up where
+        // they fell, with `health` (a fraction) of their health.
+        CustomDef::Revive { radius, health } => {
+            let mut count = 0.0;
+            for id in world.hero_ids() {
+                let e = &world.entities[&id];
+                if e.alive_flag() || e.team != team || hypot(e.pos[0] - at[0], e.pos[2] - at[2]) > *radius {
+                    continue;
+                }
+                world.m.respawns.retain(|r| r.0 != id);
+                let e = world.ent_mut(id).unwrap();
+                if let Some(pool) = e.pool_mut("health") {
+                    pool.value = pool.max * health;
+                }
+                e.h_mut().alive = true;
+                let yaw = e.yaw;
+                world.emit(Event::Respawned { hero: id, yaw });
+                count += 1.0;
+            }
+            Outcome::amount(count)
+        }
+        // Take the largest maximum health among the target and its living
+        // allies within `radius`, and share that much healing between them.
+        // Whatever one of them cannot use goes round again to the rest.
+        CustomDef::SharedHeal { radius } => {
+            let group: Vec<u32> = world
+                .heroes()
+                .filter(|h| h.alive_flag() && h.team == team && h.pool("health").is_some() && hypot(h.pos[0] - at[0], h.pos[2] - at[2]) <= *radius)
+                .map(|h| h.id)
+                .collect();
+            if group.is_empty() {
+                return Outcome::amount(0.0);
+            }
+            let pools: Vec<(f64, f64)> = group.iter().map(|id| world.entities[id].pool("health").map(|p| (p.max, p.value)).unwrap()).collect();
+            let mut left = pools.iter().fold(f64::NEG_INFINITY, |best, p| if p.0 > best { p.0 } else { best });
+            let mut need: Vec<f64> = pools.iter().map(|p| p.0 - p.1).collect();
+            let mut got = vec![0.0; group.len()];
+            let mut wanting: Vec<usize> = (0..group.len()).filter(|i| need[*i] > 1e-9).collect();
+            while !wanting.is_empty() && left > 1e-9 {
+                let share = left / wanting.len() as f64;
+                let mut still = Vec::new();
+                for &i in &wanting {
+                    let give = pymin(share, need[i]);
+                    got[i] += give;
+                    need[i] -= give;
+                    left -= give;
+                    if need[i] > 1e-9 {
+                        still.push(i);
+                    }
+                }
+                if still.len() == wanting.len() {
+                    break; // everyone took a full share: nothing is left over
+                }
+                wanting = still;
+            }
+            let mut total = 0.0;
+            for (i, id) in group.iter().enumerate() {
+                if got[i] > 0.0 {
+                    let body = EffectBody::Resource { resource: name("health"), delta: got[i] };
+                    submit(world, Effect::new(EffectKind::Resource, eff.source, eff.instigator, *id, eff.ability.clone(), Vec::new(), body));
+                    total += got[i];
+                }
+            }
+            Outcome::amount(total)
+        }
+        CustomDef::Unknown => Outcome::blocked(),
     }
 }
 
@@ -480,9 +711,19 @@ fn apply_damage(world: &mut World, eff: &Effect, amount: f64) -> Outcome {
         (target.thing.as_ref().and_then(|t| t.absorbs_into.clone()), target.owner, target.kind)
     };
     if let Some(absorb) = absorb {
-        let Some(pool) = owner.and_then(|o| world.ent_mut(o)).and_then(|o| o.pool_mut(&absorb)) else {
+        if !owner.and_then(|o| world.ent(o)).is_some_and(|o| o.pool(&absorb).is_some()) {
             return Outcome::blocked();
+        }
+        let (window, age) = {
+            let t = world.entities[&eff.target].t();
+            (t.parry_window, t.age)
         };
+        if window > 0.0 && age < window {
+            // raised just in time: a perfect parry
+            note_parry(world, owner.unwrap(), eff.instigator);
+            return Outcome::blocked();
+        }
+        let pool = owner.and_then(|o| world.ent_mut(o)).and_then(|o| o.pool_mut(&absorb)).unwrap();
         let dealt = pymin(amount, pool.value);
         pool.value -= dealt;
         pool.since = 0.0;
@@ -499,6 +740,9 @@ fn apply_damage(world: &mut World, eff: &Effect, amount: f64) -> Outcome {
     pool.since = 0.0;
     let mut result = Outcome { amount: dealt, crit: eff.crit, ..Default::default() };
     if pool.value <= 0.0 {
+        if kind == Kind::Hero && forms::breaks(world, eff.target) {
+            return result; // that was a form's health: the form is gone, the hero is not
+        }
         result.defeated = true;
         if kind == Kind::Hero {
             declare_defeat(world, eff.target, eff.instigator, eff.ability.clone());
@@ -530,6 +774,12 @@ fn apply_status(world: &mut World, eff: &Effect, name: &Name, duration: Option<f
     let Some(hero) = world.ent_mut(eff.target).and_then(|t| t.hero.as_mut()) else {
         return Outcome::blocked(); // target cannot hold statuses
     };
+    if &**name == "all" && remove {
+        // `status: all, remove: true`: everything goes, the good with the bad
+        let count = hero.statuses.len() as f64;
+        hero.statuses.clear();
+        return Outcome::amount(count);
+    }
     let Some(rule) = rule else { return Outcome::blocked() }; // unknown status
     let statuses = &mut hero.statuses;
     let at = statuses.iter().position(|(n, _)| n == name);
@@ -577,6 +827,7 @@ pub fn tick(world: &mut World) {
     }
     world.m.reveals.retain(|r| r.1 > 0.0);
     tick_resources(world, dt);
+    forms::tick(world, dt);
     tick_statuses(world, dt);
     tick_respawns(world, dt);
     tick_outside(world);
@@ -807,13 +1058,22 @@ pub fn on_event(world: &mut World, event: &Event) {
 
 /// Only the ruleset decides a hero is defeated.
 pub fn declare_defeat(world: &mut World, hero: u32, instigator: u32, ability: Option<Name>) {
-    {
-        let e = world.ent_mut(hero).unwrap();
-        let h = e.h_mut();
+    let marked_by = {
+        let h = world.ent_mut(hero).unwrap().h_mut();
         if !h.alive {
             return;
         }
         h.alive = false;
+        h.statuses.iter().find(|(n, _)| &**n == "marked").map(|(_, s)| s.source)
+    };
+    if let Some(source) = marked_by {
+        // whoever marked this hero hears that the mark is gone
+        world.emit(Event::MarkLost { hero: source, target: hero, reason: "defeated" });
+    }
+    forms::on_defeat(world, hero);
+    {
+        let e = world.ent_mut(hero).unwrap();
+        let h = e.h_mut();
         h.cleared_statuses = std::mem::take(&mut h.statuses);
         h.statuses_gen += 1;
         h.set_seq(None);
@@ -922,4 +1182,8 @@ pub struct Ctx {
     pub ability: Option<Name>,
     pub pos: Option<V3>,
     pub event: Option<Event>,
+    /// A charged ability: how hard it hits (1 for everything else).
+    pub scale: f64,
+    /// A charged ability: how fast what it throws flies (1 for everything else).
+    pub speed: f64,
 }

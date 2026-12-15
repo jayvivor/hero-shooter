@@ -7,6 +7,7 @@ kernel primitive (physics.collide_move). The numbers come from each hero's
 import math
 
 from ..kernel import physics, vec
+from .forms import input_of
 
 LAUNCH_TIME = 0.25     # seconds after a push during which ground friction is off
 
@@ -14,9 +15,16 @@ LAUNCH_TIME = 0.25     # seconds after a push during which ground friction is of
 def aim_system(world):
     """Heroes look where their controller points, before anything else acts."""
     for hero in world.heroes():
-        if hero.state.get("alive", True):
-            hero.yaw = hero.input["yaw"]
-            hero.pitch = hero.input["pitch"]
+        if hero.state.get("alive", True) and "driving" not in hero.state:
+            inp = input_of(world, hero)
+            # how fast the hero is turning, for abilities that ask (`when: {turning: true}`)
+            hero.state["turn_rate"] = vec.angle_diff(inp["yaw"], hero.yaw) / world.dt
+            hero.yaw = inp["yaw"]
+            hero.pitch = inp["pitch"]
+
+
+FLY_HEIGHT = 10.0       # how far above where it last stood a flying hero can rise, unless its movement says (fly_height)
+CLIMB_HEIGHT = 8.0      # and how far a hero can climb a wall (climb_height)
 
 
 def walker_system(world):
@@ -35,10 +43,18 @@ def walker_system(world):
         if not st.get("alive", True):
             continue
         alive.append(hero)
-        inp = hero.input
+        inp = input_of(world, hero)
         mv = hero.movement
         vx, vy, vz = hero.vel
         forced = st.get("forced")
+        flying = rs.has_status(hero, "flying")
+        if flying or "wall_climb" in mv:
+            # how high flight and climbing may go is counted from where the hero last stood
+            # (the edges of a map are walls with no top, and a flier could otherwise leave the fight)
+            if hero.grounded or "stood_y" not in st:
+                st["stood_y"] = hero.pos[1]
+        elif "stood_y" in st:
+            del st["stood_y"]
         if forced:
             # a pull or similar: the hero is carried, input is ignored
             vx, vy, vz = forced["vel"]
@@ -47,6 +63,11 @@ def walker_system(world):
                 st["forced"] = None
                 vx, vz = vx * 0.2, vz * 0.2
                 vy = min(vy, 2.0)
+        elif flying:
+            # free flight: forward is where the hero looks, jump rises, crouch sinks, no gravity
+            vx, vy, vz = _fly(hero, inp, mv, rs, playing, accel, vx, vy, vz, dt)
+            if vy > 0 and hero.pos[1] - st["stood_y"] >= float(mv.get("fly_height", FLY_HEIGHT)):
+                vy = 0.0
         else:
             wish_x = wish_z = 0.0
             can_move = playing and rs.can_move(hero)
@@ -74,10 +95,25 @@ def walker_system(world):
                     vy = math.sqrt(2.0 * g * mv["jump_height"])
                     hero.grounded = False
                     world.emit("jumped", hero=hero.id)
+                if "air_jumps" in mv:
+                    st["air_jumps"] = 0
             else:
                 air = accel * float(mv.get("air_control", defaults.get("air_control", 0.3)))
                 vx, vz = _accelerate(vx, vz, wish_x, wish_z, speed, air, dt)
+                if ("air_jumps" in mv and can_move and "jump" in inp["buttons"] and not st.get("jump_held")
+                        and st.get("air_jumps", 0) < int(mv["air_jumps"])):
+                    st["air_jumps"] = st.get("air_jumps", 0) + 1         # a second jump, off nothing
+                    vy = math.sqrt(2.0 * g * mv["jump_height"])
+                    world.emit("jumped", hero=hero.id)
             vy -= g * dt
+            climb = float(mv.get("wall_climb", 0.0))
+            if (climb > 0 and st.get("at_wall") and can_move and (wish_x != 0.0 or wish_z != 0.0)
+                    and hero.pos[1] - st["stood_y"] < float(mv.get("climb_height", CLIMB_HEIGHT))):
+                wall_n = st["at_wall"]
+                if wish_x * wall_n[0] + wish_z * wall_n[1] < -0.3:      # pushing into the wall: go up it
+                    vy = climb
+        if "air_jumps" in mv:
+            st["jump_held"] = "jump" in inp["buttons"]
         body = hero.body
         was_grounded = hero.grounded
         grounded, wall, ceiling = physics.collide_move(
@@ -91,6 +127,8 @@ def walker_system(world):
             if into < 0:
                 vx -= wall[0] * into
                 vz -= wall[2] * into
+        if "wall_climb" in mv:
+            st["at_wall"] = (wall[0], wall[2]) if wall is not None else None
         if grounded and not was_grounded:
             world.emit("landed", hero=hero.id)
         hero.grounded = grounded
@@ -98,6 +136,28 @@ def walker_system(world):
         hero.animation_time += dt
     if (rs.cfg.get("collision") or {}).get("enemies_block", True):
         _separate(world, alive, step_height)
+
+
+def _fly(hero, inp, mv, rs, playing, accel, vx, vy, vz, dt):
+    """One tick of free flight: the velocity moves toward where the controls point."""
+    wx = wy = wz = 0.0
+    if playing and rs.can_move(hero):
+        mx, mz = inp["move_x"], inp["move_z"]
+        n = math.hypot(mx, mz)
+        if n > 1.0:
+            mx, mz = mx / n, mz / n
+        f = vec.forward(hero.yaw, hero.pitch)
+        s, c = math.sin(hero.yaw), math.cos(hero.yaw)
+        wx = mx * c + mz * f[0]
+        wy = mz * f[1]
+        wz = -mx * s + mz * f[2]
+        if "jump" in inp["buttons"]:
+            wy += 1.0
+        if "crouch" in inp["buttons"]:
+            wy -= 1.0
+    speed = mv["walk_speed"] * float(mv.get("fly_speed", 1.0)) * rs.move_speed_scale(hero)
+    k = min(1.0, accel * dt)
+    return (vx + (wx * speed - vx) * k, vy + (wy * speed - vy) * k, vz + (wz * speed - vz) * k)
 
 
 def _accelerate(vx, vz, wx, wz, wish_speed, accel, dt):

@@ -1,0 +1,227 @@
+# Sorcerer (Divine Soul): hybrid healer. A bolt for enemies, a cure for friends, and sorcery
+# points to bend either one.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: sorcerer
+name: Sorcerer
+role: healer
+tags: [hybrid]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 250}
+  sorcery: {max: 4, regen: 0.2, custom: true}      # sorcery points: Metamagic spends one; one comes back every 5 s
+  recovery: {max: 1, regen: 0.025, custom: true}   # Unearthly Recovery is ready when this is full (40 s)
+  ult_charge: {max: 4300, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 80}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement: {walk_speed: 5.5, jump_height: 1.1, air_control: 0.3}
+
+model:
+  file: models/Mage.glb
+  parts: [1H_Wand, Mage_Cape]
+  tint:
+    - {hue: 315, to: 45, width: 45, saturation: 1.5, value: 1.6}   # robe to gold
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+# METAMAGIC is a form that changes the next spell, bolt or cure. Casting one goes back to plain.
+forms:
+  empowered: {name: Empowered Spell, color: [255, 200, 90]}
+  quickened: {name: Quickened Spell, color: [150, 220, 255]}
+
+abilities:
+  radiant_bolt:
+    name: Radiant Bolt
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: gold
+    animation: Spellcast_Shoot
+    cooldown: 0.55
+    do:
+      - ray:
+          range: 50
+          falloff: {start: 20, end: 40, min: 0.6}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 55, tags: [radiant]}
+
+  radiant_bolt_empowered:
+    name: Radiant Bolt (empowered)
+    form: empowered
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: gold
+    animation: Spellcast_Shoot
+    cooldown: 0.55
+    do:
+      - ray:
+          range: 50
+          falloff: {start: 20, end: 40, min: 0.6}
+          radius: 0.25
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 105, tags: [radiant]}
+      - self:
+          - kit: {form: base}
+
+  radiant_bolt_quickened:
+    name: Radiant Bolt (quickened)
+    form: quickened
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: gold
+    animation: Spellcast_Shoot
+    cooldown: 0.1
+    do:
+      - ray:
+          range: 50
+          falloff: {start: 20, end: 40, min: 0.6}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 55, tags: [radiant]}
+      - self:
+          - kit: {cooldown: {ability: radiant_bolt, set: 0.1}}
+          - kit: {form: base}
+
+  cure_wounds:
+    name: Cure Wounds
+    slot: secondary
+    trigger: press
+    sound: heal_shot
+    look: heal
+    animation: Spellcast_Shoot
+    cooldown: 3
+    do:
+      - ray:
+          range: 30
+          radius: 0.6
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 70}
+
+  cure_wounds_empowered:
+    name: Cure Wounds (empowered)
+    form: empowered
+    slot: secondary
+    trigger: press
+    sound: heal_shot
+    look: heal
+    animation: Spellcast_Shoot
+    cooldown: 3
+    do:
+      - ray:
+          range: 30
+          radius: 0.6
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 130}
+      - self:
+          - kit: {cooldown: {ability: cure_wounds, set: 3}}
+          - kit: {form: base}
+
+  cure_wounds_quickened:
+    name: Cure Wounds (quickened)
+    form: quickened
+    slot: secondary
+    trigger: press
+    sound: heal_shot
+    look: heal
+    animation: Spellcast_Shoot
+    cooldown: 0.8
+    do:
+      - ray:
+          range: 30
+          radius: 0.6
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 70}
+      - self:
+          - kit: {cooldown: {ability: cure_wounds, set: 0.8}}
+          - kit: {form: base}
+
+  metamagic:
+    name: Metamagic
+    slot: ability_1
+    trigger: press
+    sound: reload
+    cost: {sorcery: 1}
+    cooldown: 0.4
+    do:
+      - self:
+          - kit: {cycle: [empowered, quickened]}
+
+  otherworldly_wings:
+    name: Otherworldly Wings
+    slot: ability_2
+    trigger: press
+    sound: buff
+    look: gold
+    animation: Spellcast_Raise
+    cooldown: 16
+    do:
+      - self:
+          - status: {status: flying, duration: 4}
+
+  # UNEARTHLY RECOVERY: below half health, once every 40 seconds, a large heal by itself
+  unearthly_recovery:
+    name: Unearthly Recovery
+    slot: passive
+    look: heal
+    trigger: {every: 0.5}
+    do:
+      - if:
+          when: {self_health_below: 0.5, resource_at_least: {recovery: 1}}
+          do:
+            - self:
+                - resource: {resource: recovery, delta: -1}
+                - resource: {resource: health, delta: 110}
+
+  wand_strike:
+    name: Wand Strike
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  dawn:
+    name: Dawn
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: gold
+    animation: Cheer
+    cost: {ult_charge: 4300}
+    do:
+      - burst:
+          radius: 12
+          affects: [allies, self, enemies]
+          on_hit_ally:
+            - resource: {resource: health, delta: 200}
+            - status: {status: regenerating, duration: 6, strength: 100}
+          on_hit_enemy:
+            - damage: {amount: 80, tags: [radiant]}
+            - status: {status: blinded, duration: 1.0}
+
+entities: {}

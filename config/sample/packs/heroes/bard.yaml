@@ -1,0 +1,138 @@
+# Bard: pocket healer. One song that heals friends and hurts enemies in front of it,
+# and words that steady an ally's aim or rattle an enemy's.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: bard
+name: Bard
+role: healer
+tags: [pocket]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 250}
+  ult_charge: {max: 4300, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 80}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement: {walk_speed: 5.6, jump_height: 1.1, air_control: 0.3}
+
+model:
+  file: models/Rogue.glb
+  parts: [Rogue_Cape]
+  tint:
+    - {hue: 150, to: 300, width: 60, saturation: 1.4, value: 1.2}   # cloak to magenta
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+abilities:
+  ballad:
+    name: Ballad
+    slot: primary
+    trigger: hold
+    sound: heal_beam
+    look: gold
+    animation: Spellcasting
+    cooldown: 0.25
+    do:
+      - cone:                        # everyone in front: friends are healed, enemies hurt, less with distance
+          range: 14
+          angle: 25
+          falloff: {start: 5, end: 14, min: 0.4}
+          affects: [enemies, allies]
+          on_hit_ally:
+            - resource: {resource: health, delta: 22}
+          on_hit_enemy:
+            - damage: {amount: 12, tags: [thunder]}
+      - self:
+          - resource: {resource: health, delta: 5}      # singing keeps the bard up too: 20 a second
+
+  healing_word:
+    name: Healing Word
+    slot: secondary
+    trigger: press
+    sound: heal_shot
+    look: heal
+    animation: Spellcast_Shoot
+    cooldown: 6
+    do:
+      - ray:
+          range: 40
+          radius: 0.6
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 90}
+
+  bardic_inspiration:
+    name: Bardic Inspiration
+    slot: ability_1
+    trigger: press
+    sound: buff
+    look: gold
+    animation: Spellcast_Shoot
+    cooldown: 12
+    do:
+      - ray:
+          range: 40
+          radius: 0.6
+          affects: [allies]
+          on_hit:
+            - status: {status: inspired, duration: 6, strength: 0.4}     # that ally's attacks land more easily
+
+  vicious_mockery:
+    name: Vicious Mockery
+    slot: ability_2
+    trigger: press
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 12
+    do:
+      - ray:
+          range: 40
+          radius: 0.3
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 15, tags: [psychic]}
+            - status: {status: mocked, duration: 6, strength: 0.6}       # that enemy's attacks land less easily
+
+  lute_smack:
+    name: Lute Smack
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  song_of_heroes:
+    name: Song of Heroes
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: gold
+    animation: Cheer
+    cost: {ult_charge: 4300}
+    do:
+      - burst:
+          radius: 12
+          affects: [allies, self]
+          on_hit:
+            - resource: {resource: health, delta: 120}
+            - status: {status: regenerating, duration: 8, strength: 60}     # and 60 a second for as long as the song lasts
+            - status: {status: inspired, duration: 8, strength: 0.5}
+            - status: {status: hasted, duration: 8, strength: 0.3}
+
+entities: {}

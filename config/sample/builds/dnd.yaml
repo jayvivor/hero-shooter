@@ -1,0 +1,15 @@
+# A BUILD for the twelve class heroes: team deathmatch under the dnd ruleset.
+# See builds/default.yaml for what each key means.
+
+schema: build/1
+name: Dungeons (Team Deathmatch)
+ruleset: dnd               # packs/rulesets/dnd (the standard rules, with the statuses these heroes need)
+map: undercroft
+
+teams:
+  blue: [barbarian, paladin, warlock, rogue, bard, druid]
+  red: [fighter, ranger, monk, wizard, cleric, sorcerer]
+
+player: wizard             # the hero you control; everyone else is a bot
+
+tweaks: {}

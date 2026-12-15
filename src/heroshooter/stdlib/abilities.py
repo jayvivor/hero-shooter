@@ -14,7 +14,9 @@ import math
 from ..contracts import Effect, Hit, submit
 from ..kernel import shapes, vec
 from . import things
+from .conditions import holds
 from .effects import accepts, all_effect_lists, apply_effects, is_helpful, item, pick_on_hit, relation
+from .forms import input_of
 
 BUFFER = 0.2      # seconds a button press is remembered if the ability is not ready yet
 
@@ -25,11 +27,59 @@ def init_hero(world, hero, hdef):
     hero.state["swing"] = None         # an attack shape currently held out
     hero.state["buffer"] = {}
     hero.state["prev_buttons"] = []
+    # where several abilities are options for one slot, the one in use (the first, to begin with)
+    hero.state["loadout"] = {}
+    for name, ab in hdef["abilities"].items():
+        if ab.get("option"):
+            hero.state["loadout"].setdefault(ab["slot"], name)
 
 
 def make_ctx(hero, ability, event=None):
     """Who is acting. `hero` gets the credit; `source` delivers the effect."""
     return {"hero": hero.id, "source": hero.id, "ability": ability, "pos": None, "event": event}
+
+
+def in_use(hero, hdef, name, ab):
+    """Does the hero have this ability right now? Not if its form leaves it
+    out, and not if it is an option for its slot that is not the one chosen."""
+    if name in hdef["_inactive"]:
+        return False
+    return not ab.get("option") or hero.state["loadout"].get(ab["slot"]) == name
+
+
+def choose(world, hero, slot, name):
+    """Change which option a slot uses (a wizard preparing spells). Allowed
+    when the hero file's `loadout` rule says so. Returns True if it changed."""
+    hdef = world.pack.heroes[hero.def_key]
+    ab = hdef["abilities"].get(name)
+    if ab is None or not ab.get("option") or ab["slot"] != slot or name in hdef["_inactive"]:
+        return False
+    rule = hdef.get("loadout") or {}
+    if hero.state.get("alive", True):
+        if hero.state["seq"] is not None or not holds(world, hero, None, rule.get("when")):
+            return False
+    elif not rule.get("while_defeated", True):
+        return False
+    if hero.state["loadout"].get(slot) == name:
+        return False
+    hero.state["loadout"][slot] = name
+    world.emit("loadout_changed", hero=hero.id, slot=slot, ability=name)
+    return True
+
+
+def steps_at(base, path):
+    """The step list an ability is in the middle of: its own, or the branch
+    of an `if` step inside it. `path` is [[index of the if, branch, where to
+    carry on afterwards], ...], outermost first."""
+    steps = base
+    for index, branch, _ in path or ():
+        steps = steps[index]["if"].get(branch) or ()
+    return steps
+
+
+def swing_body(hdef, sw):
+    """The `swing` step behind a hero's active swing."""
+    return steps_at(hdef["abilities"][sw["ability"]]["do"], sw.get("path"))[sw["index"]]["swing"]
 
 
 # ------------------------------------------------------------------ systems
@@ -44,7 +94,7 @@ def abilities_system(world):
         for a in st["ab"].values():
             if a["cd"] > 0:
                 a["cd"] = max(0.0, a["cd"] - dt)
-        buttons = hero.input["buttons"]
+        buttons = input_of(world, hero)["buttons"]
         if not playing or not st.get("alive", True):
             st["prev_buttons"] = list(buttons)
             st["buffer"] = {}
@@ -55,9 +105,12 @@ def abilities_system(world):
             st["swing"] = None
         if st["seq"]:
             _advance(world, hero, hdef, st["seq"], tick=True)
+            hdef = world.pack.heroes[hero.def_key]      # a step may have changed the hero's form
         prev = st["prev_buttons"]
         buf = st["buffer"]
         for name, ab in hdef["abilities"].items():
+            if not in_use(hero, hdef, name, ab):
+                continue
             slot, trig = ab["slot"], ab["trigger"]
             if slot == "passive":
                 if isinstance(trig, dict) and "every" in trig:
@@ -67,9 +120,16 @@ def abilities_system(world):
                         a["timer"] -= trig["every"]
                         run_steps(world, make_ctx(hero, name), ab["do"])
                 continue
-            if not can_act:
+            if not can_act or not rs.can_use(hero, slot):
                 continue
             down, was = slot in buttons, slot in prev
+            drawn = 1.0
+            charge = ab.get("charge")
+            if charge:                  # held to build up, let go to fire: the longer, the stronger
+                a = st["ab"][name]
+                held_for = a.get("charge", 0.0)
+                a["charge"] = min(held_for + dt, float(charge["max"])) if down else 0.0
+                drawn = held_for / float(charge["max"])
             if trig == "press":
                 if down and not was:
                     buf[slot] = BUFFER
@@ -80,8 +140,10 @@ def abilities_system(world):
                 want = down or slot in buf
             else:                       # release
                 want = was and not down
-            if want and try_activate(world, hero, hdef, name, ab):
+            if want and try_activate(world, hero, hdef, name, ab, drawn):
                 buf.pop(slot, None)
+            if world.pack.heroes[hero.def_key] is not hdef:
+                break                   # that ability changed the hero's form: its other abilities wait a tick
         for slot in list(buf):
             buf[slot] -= dt
             if buf[slot] <= 0:
@@ -89,8 +151,9 @@ def abilities_system(world):
         st["prev_buttons"] = list(buttons)
 
 
-def try_activate(world, hero, hdef, name, ab):
-    """Start an ability if it is ready and its cost can be paid."""
+def try_activate(world, hero, hdef, name, ab, drawn=1.0):
+    """Start an ability if it is ready and its cost can be paid. `drawn` is
+    how far a charged ability was drawn, 0 to 1 (1 for everything else)."""
     st = hero.state
     rs = world.ruleset
     held = ab.get("_held")              # name of an entity that exists only while held
@@ -120,6 +183,8 @@ def try_activate(world, hero, hdef, name, ab):
     world.emit("ability_used", hero=hero.id, ability=name, slot=ab["slot"])
     seq = {"ability": name, "i": 0, "wait": float(ab.get("cast_time", 0.0)),
            "cond": None, "air": False, "timeout": 0.0}
+    if ab.get("charge"):
+        seq["drawn"] = drawn
     st["seq"] = seq
     _advance(world, hero, hdef, seq, tick=False)
     return True
@@ -147,16 +212,30 @@ def _advance(world, hero, hdef, seq, tick):
                 seq["cond"] = None
             if seq["timeout"] <= 0:
                 seq["cond"] = None
-    steps = hdef["abilities"][seq["ability"]]["do"]
+    base = hdef["abilities"][seq["ability"]]["do"]
     ctx = make_ctx(hero, seq["ability"])
+    if "drawn" in seq:                  # a charged ability: how hard it hits and how fast it flies
+        charge = hdef["abilities"][seq["ability"]]["charge"]
+        low, slow = float(charge.get("min", 0.0)), float(charge.get("speed_min", 1.0))
+        ctx["scale"] = low + (1.0 - low) * seq["drawn"]
+        ctx["speed"] = slow + (1.0 - slow) * seq["drawn"]
     while seq["wait"] <= 1e-9 and seq["cond"] is None:
+        steps = steps_at(base, seq.get("path"))
         if seq["i"] >= len(steps):
+            if seq.get("path"):         # the end of an `if` branch: carry on after the `if`
+                seq["i"] = seq["path"].pop()[2]
+                continue
             st["seq"] = None
             return
         index = seq["i"]
         seq["i"] += 1
         kind, body = item(steps[index])
-        if kind == "wait":
+        if kind == "if":
+            branch = "do" if holds(world, hero, None, body.get("when")) else "else"
+            if body.get(branch):
+                seq.setdefault("path", []).append([index, branch, seq["i"]])
+                seq["i"] = 0
+        elif kind == "wait":
             seq["wait"] = float(body)
         elif kind == "wait_for":
             seq["cond"] = body
@@ -165,6 +244,8 @@ def _advance(world, hero, hdef, seq, tick):
         elif kind == "swing":
             st["swing"] = {"ability": seq["ability"], "index": index,
                            "time": float(body["active"]), "hit": []}
+            if seq.get("path"):
+                st["swing"]["path"] = [list(p) for p in seq["path"]]
             seq["wait"] = float(body["active"])
         else:
             exec_step(world, ctx, kind, body)
@@ -178,12 +259,24 @@ def run_steps(world, ctx, steps):
         kind, body = item(step)
         if kind in ("wait", "wait_for", "swing"):
             continue
+        if kind == "if":
+            hero = world.entities.get(ctx["hero"])
+            if hero is None:
+                continue
+            event = ctx.get("event") or {}
+            target = world.entities.get(event.get("target")) if event.get("target") is not None else None
+            branch = body.get("do") if holds(world, hero, target, body.get("when")) else body.get("else")
+            if branch:
+                run_steps(world, ctx, branch)
+            continue
         exec_step(world, ctx, kind, body)
 
 
 def exec_step(world, ctx, kind, body):
     if kind == "ray":
         do_ray(world, ctx, body)
+    elif kind == "cone":
+        do_cone(world, ctx, body)
     elif kind == "burst":
         do_burst(world, ctx, body)
     elif kind == "deploy":
@@ -206,8 +299,9 @@ def swings_system(world):
             hero.state["swing"] = None
             continue
         hdef = world.pack.heroes[hero.def_key]
-        body = hdef["abilities"][sw["ability"]]["do"][sw["index"]]["swing"]
-        shape = shapes.make(body["shape"], hero.pos, hero.yaw, at=body.get("at", (0.0, 1.0, 1.0)))
+        body = swing_body(hdef, sw)
+        shape = shapes.make(world.ruleset.swing_shape(hero, body["shape"]), hero.pos, hero.yaw,
+                            at=body.get("at", (0.0, 1.0, 1.0)))
         sides = body["affects"]
         ctx = make_ctx(hero, sw["ability"])
         eye = hero.eye()
@@ -231,10 +325,10 @@ def on_event(world, event):
     index = world.cache.get("passives")
     if index is None:
         index = {}
-        for def_id in {h.def_key for h in world.heroes()}:
-            for name, ab in world.pack.heroes[def_id]["abilities"].items():
+        for def_id, hdef in world.pack.heroes.items():
+            for name, ab in hdef["abilities"].items():
                 trig = ab["trigger"]
-                if isinstance(trig, dict) and "event" in trig:
+                if isinstance(trig, dict) and "event" in trig and name not in hdef["_inactive"]:
                     index.setdefault(trig["event"], []).append((def_id, name, trig.get("where") or {}))
         world.cache["passives"] = index
     entries = index.get(event["name"])
@@ -287,10 +381,12 @@ def do_ray(world, ctx, body):
         return
     origin = hero.eye()
     max_range = float(body["range"])
-    radius = float(body.get("radius", 0.0))
-    spread = math.radians(body.get("spread", 0.0))
+    wider, wilder = world.ruleset.aim_change(hero)      # steadied or rattled by a status
+    radius = float(body.get("radius", 0.0)) + wider
+    spread = math.radians(body.get("spread", 0.0) + wilder)
     sides = body["affects"]
     pierce = body.get("pierce", False)
+    power = ctx.get("scale", 1.0)
     for _ in range(int(body.get("count", 1))):
         yaw, pitch = hero.yaw, hero.pitch
         if spread > 0:
@@ -310,7 +406,7 @@ def do_ray(world, ctx, body):
             point = vec.add(origin, vec.scale(d, t))
             apply_effects(world, ctx, pick_on_hit(body, relation(hero, target)), target,
                           hit=Hit(target.id, shape_name, tuple(tags), point, t),
-                          scale=_falloff(body.get("falloff"), t), origin=hero.pos)
+                          scale=_falloff(body.get("falloff"), t) * power, origin=hero.pos)
             if target.kind != "hero":       # a piercing shot goes through heroes, not through objects
                 reach = t
                 break
@@ -332,6 +428,11 @@ def do_burst(world, ctx, body):
     elif at == "ground_at_aim":
         p = aim_point(world, hero, float(body.get("range", 20.0)))
         c = (p[0], world.ground_below(p) + 0.3, p[2])
+    elif at == "attacker":              # in a reaction: round whoever set it off
+        foe = world.entities.get((ctx.get("event") or {}).get("attacker"))
+        if foe is None:
+            return
+        c = (foe.pos[0], foe.pos[1] + 1.0, foe.pos[2])
     else:                               # here: where the source entity is
         p = ctx.get("pos") or hero.pos
         c = (p[0], p[1] + 0.2, p[2])
@@ -343,9 +444,40 @@ def do_burst(world, ctx, body):
         if target.id != hero.id and not target.solid and not world.los(c, point):
             continue                    # walls block explosions
         apply_effects(world, ctx, pick_on_hit(body, relation(hero, target)), target,
-                      hit=Hit(target.id, None, (), point, vec.dist(c, point)), origin=c)
+                      hit=Hit(target.id, None, (), point, vec.dist(c, point)), scale=ctx.get("scale", 1.0), origin=c)
     world.emit("burst", hero=hero.id, team=hero.team, at=c, radius=radius,
                helpful=is_helpful(all_effect_lists(body)), ability=ctx["ability"])
+
+
+def do_cone(world, ctx, body):
+    """Everything in front of the hero, out to `range` and within `angle`
+    degrees of where it aims, that it can see. `falloff` weakens damage AND
+    healing with distance (on a ray it weakens damage only)."""
+    hero = world.entities.get(ctx["hero"])
+    if hero is None:
+        return
+    origin = hero.eye()
+    reach = float(body["range"])
+    d = vec.forward(hero.yaw, hero.pitch)
+    inside = math.cos(math.radians(float(body.get("angle", 30.0))))
+    sides = body["affects"]
+    power = ctx.get("scale", 1.0)
+    sphere = ("sphere", origin[0], origin[1], origin[2], reach)
+    for target in world.query_overlaps(sphere, lambda e: e.id != hero.id and accepts(world, hero, e, sides)):
+        point = _centre_of(world, target)
+        to = vec.sub(point, origin)
+        distance = vec.length(to)
+        if distance > reach:
+            continue
+        if distance > 1e-6 and vec.dot(to, d) / distance < inside:
+            continue
+        if not target.solid and not world.los(origin, point):
+            continue
+        apply_effects(world, ctx, pick_on_hit(body, relation(hero, target)), target,
+                      hit=Hit(target.id, None, (), point, distance),
+                      scale=_falloff(body.get("falloff"), distance) * power, origin=hero.pos, scale_all=True)
+    world.emit("cone", hero=hero.id, team=hero.team, start=origin, end=vec.add(origin, vec.scale(d, reach)),
+               angle=float(body.get("angle", 30.0)), helpful=is_helpful(all_effect_lists(body)), ability=ctx["ability"])
 
 
 # ------------------------------------------------------------------ scripts

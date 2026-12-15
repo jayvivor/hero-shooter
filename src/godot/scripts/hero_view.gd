@@ -11,6 +11,10 @@ const STATUS_COLORS := {
 	"rooted": Color8(150, 110, 70), "regenerating": Color8(90, 220, 130), "invulnerable": Color8(255, 255, 255),
 	"damage_boost": Color8(255, 90, 200), "damage_resist": Color8(150, 200, 230), "hasted": Color8(160, 255, 200),
 	"unstoppable": Color8(230, 180, 90),
+	"vulnerable": Color8(255, 120, 120), "silenced": Color8(150, 150, 170), "pacified": Color8(250, 190, 220),
+	"parrying": Color8(255, 240, 190), "marked": Color8(240, 70, 70), "charmed": Color8(255, 130, 210),
+	"blinded": Color8(60, 60, 70), "deafened": Color8(120, 120, 130), "inspired": Color8(255, 220, 110),
+	"mocked": Color8(190, 120, 240), "flying": Color8(200, 235, 255), "channeling": Color8(140, 200, 255),
 }
 const BAR_W := 0.07     # the health bar over a hero's head keeps its size on screen:
 const BAR_H := 0.008    # these are fractions of the screen's height
@@ -47,6 +51,15 @@ var bar_mesh: QuadMesh
 var reveal_mark: Label3D
 var fallback: Node3D
 
+# forms: a hero in another form (a druid's bear, a polymorphed hero) is drawn at the
+# form's size inside a haze of the form's colour, with the form's name under its own
+var all_heroes: Dictionary = {}      # every hero's entry from `hello`, for a form that is another hero's
+var form_key := ""
+var form_scale := 1.0
+var base_scale := Vector3.ONE
+var base_name := ""
+var haze: MeshInstance3D
+
 
 static func team_color(t: String) -> Color:
 	return TEAM_COLORS.get(t, Color8(190, 190, 190))
@@ -64,6 +77,7 @@ func setup(id: int, hero_info: Dictionary, hero_team: String, hero_name: String,
 	if model_root == null:
 		_build_from_hit_shapes(radius)
 		top = height + 0.3
+	base_name = hero_name
 	_build_markers(radius, hero_name)
 
 
@@ -109,6 +123,7 @@ func _load_model(model: Dictionary, hero_dir: String) -> void:
 		body_top = 2.2
 	var k := height / body_top
 	root.scale = Vector3(k, k, k)
+	base_scale = root.scale
 	var full_top := 0.0
 	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
 		if mi.visible and mi.skin != null:
@@ -331,6 +346,10 @@ func apply_state(s: Dictionary, snap: bool) -> void:
 	plate.visible = alive
 	ring.visible = alive
 	reveal_mark.visible = bool(s.get("revealed", false))
+	var form = s.get("form")
+	var key := ("%s@%s" % [str(form[0]), str(form[1])]) if form is Array and alive else ""
+	if key != form_key:
+		_show_form(key, form)
 
 	var statuses: Array = s.get("status", [])
 	var shown := 0
@@ -347,6 +366,39 @@ func apply_state(s: Dictionary, snap: bool) -> void:
 
 	if player != null:
 		_choose_clip(s, was_alive)
+
+
+## Change how the hero is drawn for the form it is in ("" = its own shape).
+func _show_form(key: String, form) -> void:
+	form_key = key
+	var look: Dictionary = {}
+	if key != "":
+		var owner_info: Dictionary = all_heroes.get(str(form[0]), info)
+		look = (owner_info.get("forms", {}) as Dictionary).get(str(form[1]), {})
+	form_scale = float(look.get("scale", 1.0)) if look.get("scale") != null else 1.0
+	if model_root != null:
+		model_root.scale = base_scale * form_scale
+	if fallback != null:
+		fallback.scale = Vector3.ONE * form_scale
+	plate.position.y = top * form_scale
+	if haze != null:
+		haze.queue_free()
+		haze = null
+	var color = look.get("color")
+	if key != "" and color is Array and color.size() >= 3:
+		var mesh := CapsuleMesh.new()
+		mesh.radius = float(info.get("radius", 0.4)) * 1.25 * form_scale
+		mesh.height = maxf(height * 1.05 * form_scale, mesh.radius * 2.0)
+		haze = MeshInstance3D.new()
+		haze.mesh = mesh
+		haze.position.y = mesh.height / 2.0
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(int(color[0]) / 255.0, int(color[1]) / 255.0, int(color[2]) / 255.0, 0.3)
+		haze.material_override = mat
+		haze.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(haze)
 
 
 ## Pick the animation clip from what the hero is doing. The kernel only says
@@ -422,5 +474,7 @@ func set_model_visible(v: bool, own := false) -> void:
 		model_root.visible = v
 	if fallback != null:
 		fallback.visible = v
+	if haze != null:
+		haze.visible = v
 	ring.visible = v and alive
 	plate.visible = v and alive and not own

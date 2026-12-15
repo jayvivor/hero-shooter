@@ -1,0 +1,192 @@
+# Monk: melee DPS. Fast hands, three points of Ki, and an answer for most things.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: monk
+name: Monk
+role: dps
+tags: [melee]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 275}
+  ki: {max: 3, regen: 0.25, custom: true}      # every ability but Flurry spends one; one comes back every 4 s
+  ult_charge: {max: 2600, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 80}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement:
+  walk_speed: 6.2
+  jump_height: 1.3
+  air_control: 0.5
+  wall_climb: 5.0                # metres per second up a wall the monk is pushing into
+
+model:
+  file: models/Rogue_Hooded.glb
+  parts: []
+  tint:
+    - {hue: 150, to: 30, width: 60, saturation: 1.3, value: 1.1}   # cloak to saffron
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+# PERFECT FOCUS is a form: for ten seconds Ki does not run out, blows land harder,
+# hurt less, and there is a second jump in the air.
+forms:
+  focus:
+    name: Perfect Focus
+    duration: 10
+    statuses: {damage_boost: 0.3, damage_resist: 0.3}
+    movement: {air_jumps: 1}
+    color: [255, 230, 140]
+
+abilities:
+  # FLURRY changes with how it is thrown: looking down is a low kick, spinning is a
+  # roundhouse, in the air is a flying kick, and anything else is a jab.
+  flurry:
+    name: Flurry
+    slot: primary
+    trigger: hold
+    sound: swing_light
+    animation: Dualwield_Melee_Attack_Stab
+    cooldown: 0.4
+    do:
+      - if:
+          when: {looking_down: true}
+          do:
+            - swing:                       # low kick: slows
+                shape: {shape: box, size: [1.8, 0.9, 2.0]}
+                at: [0, 0.5, 1.3]
+                active: 0.12
+                affects: [enemies]
+                on_hit:
+                  - damage: {amount: 40, tags: [melee]}
+                  - status: {status: slowed, duration: 1.2, strength: 0.35}
+          else:
+            - if:
+                when: {turning: true}
+                do:
+                  - swing:                 # roundhouse: wide
+                      shape: {shape: box, size: [3.6, 1.2, 2.4]}
+                      at: [0, 1.2, 1.2]
+                      active: 0.15
+                      affects: [enemies]
+                      on_hit:
+                        - damage: {amount: 50, tags: [melee]}
+                else:
+                  - if:
+                      when: {airborne: true}
+                      do:
+                        - swing:           # flying kick: knocks back
+                            shape: {shape: box, size: [1.8, 1.6, 2.4]}
+                            at: [0, 1.0, 1.4]
+                            active: 0.15
+                            affects: [enemies]
+                            on_hit:
+                              - damage: {amount: 50, tags: [melee]}
+                              - move: {kind: push, direction: away, speed: 8, lift: 2}
+                      else:
+                        - swing:           # jab
+                            shape: {shape: box, size: [1.6, 1.2, 1.8]}
+                            at: [0, 1.2, 1.2]
+                            active: 0.1
+                            affects: [enemies]
+                            on_hit:
+                              - damage: {amount: 35, tags: [melee]}
+
+  stunning_strike:
+    name: Stunning Strike
+    slot: secondary
+    trigger: press
+    sound: swing_heavy
+    animation: Dualwield_Melee_Attack_Slice
+    cost: {ki: 1}
+    cooldown: 3
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.8]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 30, tags: [melee]}
+            - status: {status: stunned, duration: 0.3}
+
+  restoration:
+    name: Restoration
+    slot: ability_1
+    trigger: press
+    sound: heal
+    cost: {ki: 1}
+    cooldown: 6
+    do:
+      - self:
+          - status: {status: all, remove: true}      # everything on the monk goes, good and bad
+
+  deflect:
+    name: Deflect
+    slot: ability_2
+    trigger: press
+    sound: buff
+    animation: Block
+    cost: {ki: 1}
+    cooldown: 4
+    do:
+      - self:
+          - status: {status: parrying, duration: 0.5}
+
+  dash:
+    name: Dash
+    slot: ability_3
+    trigger: press
+    sound: dash
+    animation: Dodge_Forward
+    cost: {ki: 1}
+    cooldown: 2
+    do:
+      - self:
+          - status: {status: hasted, duration: 2.0, strength: 0.6}
+
+  palm_strike:
+    name: Palm Strike
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: Dualwield_Melee_Attack_Stab
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  perfect_focus:
+    name: Perfect Focus
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: gold
+    animation: Cheer
+    cost: {ult_charge: 2600}
+    do:
+      - self:
+          - kit: {form: focus}
+
+  # only in the form: Ki is topped up faster than it can be spent
+  focus_ki:
+    name: Perfect Focus (Ki)
+    form: focus
+    slot: passive
+    trigger: {every: 1.0}        # one more Ki a second: often, not without end
+    do:
+      - self:
+          - resource: {resource: ki, delta: 1}
+
+entities: {}

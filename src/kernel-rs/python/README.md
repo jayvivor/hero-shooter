@@ -72,6 +72,7 @@ are numbered from 0 in the order `match.heroes` lists them.
 | `set_input(hero, move_x, move_z, yaw, pitch, buttons)` | what one hero is asked to do until told otherwise |
 | `set_inputs(rows)` | the same for every hero at once: rows of (move_x, move_z, yaw, pitch, button mask) |
 | `set_controller(hero, "player" or "bot")` | hand a hero to your code, or back to a bot |
+| `choose(hero, slot, ability)` | where a hero has several options for one slot (a wizard's spells), prepare this one; returns whether it changed |
 | `observe()` | every hero as numbers (numpy) |
 | `hero(hero)` | everything about one hero, by name |
 | `things()` | projectiles, zones, barriers and walls in the world |
@@ -84,7 +85,16 @@ are numbered from 0 in the order `match.heroes` lists them.
 | `tick`, `time`, `phase`, `over`, `winner`, `scores` | where the match stands |
 
 `hs.BUTTONS` lists the button names; `hs.button_mask(names)` turns names into
-the number `set_inputs` takes.
+the number `set_inputs` takes. There are sixteen: the first seven are the
+ones there always were (primary, secondary, ability_1, ability_2, ultimate,
+reload, jump), in the same places, so a mask made before still means the same.
+The training code presses only those seven (`BUTTONS` in `training/evolve.py`),
+which keeps its networks the shape they were trained with.
+
+A hero in a form (a druid as a bear) is still that hero: `pack.heroes` lists
+heroes, each with the names of its `forms`, and the `hero` column of
+`observe()` does not change. `match.hero(i)` gives the `form` it is in and the
+`abilities` it has right now.
 
 ## Running matches side by side
 

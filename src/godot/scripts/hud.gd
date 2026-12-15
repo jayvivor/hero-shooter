@@ -10,7 +10,7 @@ const DARK := Color8(18, 20, 26)
 const GOOD := Color8(96, 214, 124)
 const BAD := Color8(240, 96, 84)
 const GOLD := Color8(250, 204, 96)
-const HELP_PLAY := "WASD move   mouse aim   LMB RMB SHIFT E Q abilities   R reload   SPACE jump   V camera   N sound   M mouse   TAB scores   ESC quit"
+const HELP_PLAY := "WASD move   mouse aim   LMB RMB F SHIFT E C Q abilities   R reload   SPACE jump   CTRL down   V camera   N sound   M mouse   TAB scores   ESC quit"
 const HELP_WATCH := "V camera   LEFT RIGHT switch hero   N sound   TAB scores   ESC quit"
 
 var hello: Dictionary = {}
@@ -32,6 +32,8 @@ var replay_paused := false
 var note := ""                  # a big line about the objective, shown for a few seconds
 var note_color := WHITE
 var note_until := 0.0
+var loadout_shown := false      # the Prepare menu (P): which option each slot uses
+var loadout_row := 0
 var font: Font
 
 
@@ -107,7 +109,11 @@ func _draw() -> void:
 		var you = state.get("you")
 		var phase := str(state["match"]["phase"])
 		if you != null:
+			if bool(you.get("blind", false)) and bool(you["alive"]):
+				draw_rect(Rect2(0, 0, w, h), Color(0.02, 0.02, 0.03, 0.97))      # blinded: the hero sees only itself
+				_text("BLINDED", 30, DIM, w / 2.0, h * 0.3, "midtop")
 			if bool(you["alive"]):
+				_draw_form(you, w, h)
 				_draw_vitals(you, w, h)
 				_draw_abilities(you, w, h)
 				if mode != "top_down":
@@ -118,6 +124,11 @@ func _draw() -> void:
 				_big("DEFEATED", ("by %s   respawn in %d" % [by, int(ceil(wait))]) if wait >= 0.0
 						else ("by %s   no more respawns" % by), BAD, w, h)
 			_text(HELP_PLAY, 15, DIM, w / 2.0, h - 92, "midtop")
+			if you.get("loadout") != null:
+				if loadout_shown:
+					_draw_loadout(you["loadout"], w, h)
+				else:
+					_text("P  prepare", 15, GOLD if bool(you["loadout"]["open"]) else DIM, w - 16, h - 112, "topright")
 		else:
 			_text(HELP_WATCH, 15, DIM, w / 2.0, h - 30, "midtop")
 			if replay != null:
@@ -288,11 +299,69 @@ func _draw_vitals(you: Dictionary, w: float, h: float) -> void:
 	_text(str(you["name"]), 18, _team_color(you["team"]), x, h - 12, "midleft")
 
 
+## What form the hero is in and for how long, and whether someone else is moving it.
+func _draw_form(you: Dictionary, w: float, h: float) -> void:
+	var lines: PackedStringArray = []
+	var form = you.get("form")
+	if form is Array:
+		var label := str(form[0]).replace("_", " ").to_upper()
+		lines.append(label if form[1] == null else "%s  %.1f" % [label, float(form[1])])
+	if bool(you.get("driven", false)):
+		lines.append("SOMEONE ELSE IS MOVING YOU")
+	elif you.get("view") != null:
+		lines.append("YOU ARE MOVING ANOTHER HERO")
+	for i in lines.size():
+		_text(lines[i], 20, GOLD, w / 2.0, h - 142 - 26 * (lines.size() - 1 - i), "midtop")
+
+
+## The Prepare menu: one row per slot that has options. UP and DOWN choose a
+## row; LEFT and RIGHT change what it uses. The server says whether it may
+## change right now (`open`), by the hero file's `loadout` rule.
+func _draw_loadout(loadout: Dictionary, w: float, h: float) -> void:
+	var rows: Array = loadout["slots"]
+	if rows.is_empty():
+		return
+	var open := bool(loadout["open"])
+	var pw := 520.0
+	var ph := 74.0 + rows.size() * 30.0
+	var x := (w - pw) / 2.0
+	var y := h * 0.5 - ph / 2.0
+	_panel(Rect2(x, y, pw, ph), 0.86)
+	_text("PREPARE", 22, WHITE, x + 16, y + 10)
+	_text("UP DOWN slot   LEFT RIGHT change   P close", 14, DIM, x + pw - 16, y + 16, "topright")
+	var chosen := posmod(loadout_row, rows.size())
+	for i in rows.size():
+		var row: Dictionary = rows[i]
+		var name := str(row.get("picked", ""))
+		for option in row["options"]:
+			if str(option[0]) == str(row.get("picked")):
+				name = str(option[1])
+		var ry := y + 46.0 + i * 30.0
+		if i == chosen:
+			draw_rect(Rect2(x + 8, ry - 3, pw - 16, 28), Color(1, 1, 1, 0.1))
+		_text(str(row["key"]), 16, GOLD, x + 18, ry)
+		_text(("<  %s  >" % name) if i == chosen else name, 18, WHITE if open else DIM, x + pw / 2.0 + 30, ry, "midtop")
+		_text("%d of %d" % [_index_of(row) + 1, (row["options"] as Array).size()], 14, DIM, x + pw - 18, ry + 2, "topright")
+	if not open:
+		_text("cannot be changed right now", 15, BAD, x + pw / 2.0, y + ph - 24, "midtop")
+
+
+func _index_of(row: Dictionary) -> int:
+	var options: Array = row["options"]
+	for i in options.size():
+		if str(options[i][0]) == str(row.get("picked")):
+			return i
+	return 0
+
+
 func _draw_abilities(you: Dictionary, w: float, h: float) -> void:
 	var list: Array = you["abilities"]
 	var bw := 124.0
 	var bh := 56.0
 	var gap := 8.0
+	if list.size() * (bw + gap) > w - 40.0:            # many abilities: narrower boxes
+		bw = maxf(84.0, (w - 40.0) / list.size() - gap)
+	var most := 15 if bw >= 124.0 else maxi(6, int(bw / 9.0))
 	var total := list.size() * bw + (list.size() - 1) * gap
 	var x := (w - total) / 2.0
 	var y := h - bh - 14
@@ -307,9 +376,11 @@ func _draw_abilities(you: Dictionary, w: float, h: float) -> void:
 			draw_rect(Rect2(x, y + bh - 6, bw * (1.0 - cd / float(ab["of"])), 6), Color8(70, 76, 92))
 		draw_rect(Rect2(x, y, bw, bh), WHITE if ready else Color8(70, 74, 84), false, 2.0 if ready else 1.0)
 		_text(str(ab["key"]), 14, GOLD if ready else DIM, x + 6, y + 4)
+		if ab.has("drawn") and float(ab["drawn"]) > 0.0:   # a charged ability, as far as it has been drawn
+			draw_rect(Rect2(x, y - 7, bw * minf(float(ab["drawn"]), 1.0), 5), GOLD)
 		var label := str(ab["name"])
-		if label.length() > 15:
-			label = label.substr(0, 14) + "."
+		if label.length() > most:
+			label = label.substr(0, most - 1) + "."
 		_text(label, 17, WHITE if ready else DIM, x + bw / 2.0, y + 32, "center")
 		if cd > 0.5:
 			_text(("%d" % int(round(cd))) if cd >= 1.0 else ("%.1f" % cd), 20, WHITE, x + bw - 8, y + 4, "topright")

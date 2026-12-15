@@ -1,0 +1,170 @@
+# Cleric: party healer. Steady healing on one friend, two spirits that fight for the team,
+# and a prayer that shares one big heal round everyone nearby.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: cleric
+name: Cleric
+role: healer
+tags: [party]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 300}
+  ult_charge: {max: 4500, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 90}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement: {walk_speed: 5.4, jump_height: 1.0, air_control: 0.3}
+
+model:
+  file: models/Knight.glb
+  parts: [1H_Sword]
+  tint:
+    - {hue: 201, to: 55, width: 25, min_saturation: 0.05, saturation: 1.5, value: 1.5}   # grey armour to pale gold
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+abilities:
+  cure_wounds:
+    name: Cure Wounds
+    slot: primary
+    trigger: hold
+    sound: heal_beam
+    look: heal
+    animation: Spellcasting
+    cooldown: 0.2
+    do:
+      - ray:
+          range: 30
+          radius: 0.5
+          affects: [allies]
+          on_hit:
+            - resource: {resource: health, delta: 20}
+      - self:
+          - resource: {resource: health, delta: 4}      # the channel mends the cleric too: 20 a second
+
+  spirit_guardian:
+    name: Spirit Guardian
+    slot: ability_1
+    trigger: press
+    sound: deploy
+    look: gold
+    animation: Spellcast_Raise
+    cooldown: 18
+    do:
+      - deploy: {entity: guardian, at: self}
+
+  spiritual_weapon:
+    name: Spiritual Weapon
+    slot: ability_2
+    trigger: press
+    sound: deploy
+    look: gold
+    animation: Spellcast_Raise
+    cooldown: 16
+    do:
+      - deploy: {entity: spirit_weapon, at: self}
+
+  channel_divinity:
+    name: Channel Divinity
+    slot: ability_3
+    trigger: press
+    sound: heal_burst
+    look: heal
+    animation: Cheer
+    cooldown: 30
+    do:
+      - self:
+          # the largest maximum health among the cleric and the allies within 10 m is
+          # shared between them as healing; what one cannot use goes round again to the rest
+          - custom: {name: shared_heal, radius: 10}
+
+  mace:
+    name: Mace
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  divine_intervention:
+    name: Divine Intervention
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: gold
+    animation: Cheer
+    cost: {ult_charge: 4500}
+    do:
+      - self:
+          # defeated allies within 14 m stand up where they fell, at half health
+          - custom: {name: revive, radius: 14, health: 0.5}
+      - burst:
+          radius: 14
+          affects: [allies, self]
+          on_hit:
+            - resource: {resource: health, delta: 150}
+
+entities:
+  # SPIRIT GUARDIAN: goes after the nearest enemy hero, hits it and slows it.
+  guardian:
+    motion: seeker
+    behaviour:
+      mode: hunt
+      targets: [heroes]
+      speed: 6.5
+      leash: 18
+      reach: 2.2
+      hover: 0.3
+      strike:
+        every: 0.8
+        effects:
+          - damage: {amount: 22, tags: [radiant]}
+          - status: {status: slowed, duration: 1.0, strength: 0.35}
+    lifetime: 8
+    limit: 1
+    color: [255, 230, 150]
+    body_shape: {shape: capsule, height: 1.8, radius: 0.4}
+    resources:
+      health: {max: 150}           # it can be shot down
+    hit_shapes:
+      body: {shape: capsule, height: 1.6, radius: 0.4, at: [0, 0.9, 0]}
+    hittable_by: [enemies]
+
+  # SPIRITUAL WEAPON: breaks what the enemy has put down first, then goes for the enemy.
+  spirit_weapon:
+    motion: seeker
+    behaviour:
+      mode: hunt
+      targets: [things, heroes]
+      speed: 8
+      leash: 18
+      reach: 2.0
+      hover: 1.0
+      strike:
+        every: 0.8
+        effects:
+          - damage: {amount: 25, tags: [force]}
+    lifetime: 8
+    limit: 1
+    color: [200, 220, 255]
+    body_shape: {shape: capsule, height: 1.2, radius: 0.3}
+    resources:
+      health: {max: 100}
+    hit_shapes:
+      body: {shape: capsule, height: 1.2, radius: 0.35, at: [0, 0.6, 0]}
+    hittable_by: [enemies]

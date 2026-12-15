@@ -15,21 +15,33 @@ File layout (`.rep`):
                 a uint32 count N of input records, then six columns of N
                 values each, little-endian:
                     ticks since the previous record (uint32)
-                    move_x (int8)   move_z (int8)   buttons (uint8 bit mask)
+                    move_x (int8)   move_z (int8)   buttons (uint16 bit mask)
                     change in yaw (uint16)   change in pitch (uint16)
               A record exists only for a tick where the input changed. Angles
               are stored as the change from the previous record, and each
               column is stored together, because both compress far better.
 
 The header's `control` list says when each hero was taken over by a player
-or handed back to a bot (players can join and leave mid-match).
+or handed back to a bot (players can join and leave mid-match). Its `choices`
+list, when there is one, says when a player changed which option one of their
+hero's slots uses (a wizard preparing spells): [tick, player, slot, ability].
 
-Versions 1 and 2 name a player by the hero they play, so they cannot describe
-a match with the same hero on both teams. Version 3 names a player by seat
-("blue:0" is the first hero on blue, "red:2" the third on red) and carries the
-teams in its header, so the match does not have to be the one the build file
-lists. The server records version 2; version 3 files come from elsewhere
-(training runs) and are read and played back the same way.
+A player is named in one of two ways. By the hero they play, which cannot
+describe a match with the same hero on both teams: the server records these.
+Or by seat ("blue:0" is the first hero on blue, "red:2" the third on red),
+with the teams in the header, so the match does not have to be the one the
+build file lists: these come from elsewhere (training runs). Both are read and
+played back the same way.
+
+Versions, all of which this module reads:
+    1   one player, by hero, in control from the first tick; no `control` list
+    2   players by hero                 } the buttons are one byte per record and
+    3   players by seat                 } always mean OLD_BUTTONS, in that order
+    4   players by hero                 } the buttons are two bytes per record and
+    5   players by seat                 } the header's `buttons` list names each bit
+Versions 4 and 5 are what is written now. Because the file says which button
+each bit is, adding a button later (or reordering them) needs no new version,
+and a file keeps its meaning whatever BUTTON_BITS becomes.
 
 The header carries a fingerprint of the files that decide how a match plays,
 and a checksum of the world every few seconds, so playback can tell when a
@@ -47,9 +59,18 @@ import zlib
 from pathlib import Path
 
 MAGIC = b"HSREP1\n"
-VERSION = 2                         # 1 had a single player and no `control` list
-SEAT_VERSION = 3                    # players named by seat; the teams are in the header
-BUTTON_BITS = ["primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump"]
+VERSION = 4                         # written by the server: players named by hero id
+SEAT_VERSION = 5                    # players named by seat; the teams are in the header
+OLD_VERSIONS = (1, 2, 3)            # still read: one byte of buttons, no button list in the header
+OLD_SEAT_VERSION = 3
+# What the bits mean in every version 1 to 3 file. NEVER change this list.
+OLD_BUTTONS = ("primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump")
+# The buttons this program knows, in the order a packed input holds them. A new
+# button goes on the end. There is room for 16.
+BUTTON_BITS = ["primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump",
+               "melee", "ability_3", "ability_4", "ability_5", "ability_6", "ability_7", "ability_8",
+               "crouch", "interact"]
+assert len(BUTTON_BITS) <= 16 and len(set(BUTTON_BITS)) == len(BUTTON_BITS)
 CHECK_EVERY = 300                   # ticks between world checksums (5 seconds)
 MIN_TICKS = 300                     # rounds shorter than this are not worth keeping
 ANGLE = math.pi / 32767.0
@@ -85,8 +106,10 @@ def apply_packed(hero, packed):
     inp["buttons"] = [name for i, name in enumerate(BUTTON_BITS) if mask & (1 << i)]
 
 
-def encode_inputs(inputs):
-    """{tick: packed input} as bytes: a count, then one column per field."""
+def encode_inputs(inputs, wide=True):
+    """{tick: packed input} as bytes: a count, then one column per field.
+    `wide` is the layout written now (two bytes of buttons); False is the
+    layout of versions 1 to 3 (one byte)."""
     rows = sorted(inputs.items())
     n = len(rows)
     ticks, xs, zs, masks, yaws, pitches = [], [], [], [], [], []
@@ -100,16 +123,17 @@ def encode_inputs(inputs):
         pitches.append((qp - last_pitch) & 0xFFFF)
         last_tick, last_yaw, last_pitch = tick, qy, qp
     return (struct.pack("<I", n) + struct.pack(f"<{n}I", *ticks) + struct.pack(f"<{n}b", *xs)
-            + struct.pack(f"<{n}b", *zs) + struct.pack(f"<{n}B", *masks)
+            + struct.pack(f"<{n}b", *zs) + struct.pack(f"<{n}{'H' if wide else 'B'}", *masks)
             + struct.pack(f"<{n}H", *yaws) + struct.pack(f"<{n}H", *pitches))
 
 
-def decode_inputs(data, at=0):
-    """Read one block of input records. Returns ({tick: packed}, where the block ends)."""
+def decode_inputs(data, at=0, wide=True):
+    """Read one block of input records. Returns ({tick: packed}, where the block ends).
+    `wide`: two bytes of buttons per record (versions 4 and 5), else one."""
     (n,) = struct.unpack_from("<I", data, at)
     at += 4
     columns = []
-    for code, width in (("I", 4), ("b", 1), ("b", 1), ("B", 1), ("H", 2), ("H", 2)):
+    for code, width in (("I", 4), ("b", 1), ("b", 1), ("H", 2) if wide else ("B", 1), ("H", 2), ("H", 2)):
         columns.append(struct.unpack_from(f"<{n}{code}", data, at))
         at += n * width
     signed = lambda v: v - 0x10000 if v >= 0x8000 else v      # noqa: E731
@@ -121,6 +145,27 @@ def decode_inputs(data, at=0):
         pitch = signed((pitch + dp) & 0xFFFF)
         inputs[tick] = (qx, qz, yaw, pitch, mask)
     return inputs, at
+
+
+def remap_buttons(inputs, names):
+    """Change every record of {tick: packed} from a file's button order
+    (`names`, bit 0 first) to this program's (BUTTON_BITS). Returns the names
+    of buttons the file has pressed that this program does not know; those
+    presses are dropped."""
+    if list(names) == BUTTON_BITS[:len(names)]:
+        return set()                        # the same bits already (true of every file so far)
+    to = [BUTTON_BITS.index(n) if n in BUTTON_BITS else None for n in names]
+    unknown = set()
+    for tick, (qx, qz, qy, qp, mask) in inputs.items():
+        out = 0
+        for i, j in enumerate(to):
+            if mask & (1 << i):
+                if j is None:
+                    unknown.add(names[i])
+                else:
+                    out |= 1 << j
+        inputs[tick] = (qx, qz, qy, qp, out)
+    return unknown
 
 
 def take_control(hero, mode):
@@ -175,6 +220,7 @@ class Recorder:
         self.inputs = {}                # hero id -> {tick: packed input}, only ticks where it changed
         self.last = {}
         self.control = []               # [tick, hero id, "human" or "bot"]
+        self.choices = []               # [tick, hero id, slot, ability]: a slot's option was changed
         self.checks = []
         self.started = time.strftime("%Y-%m-%d %H:%M:%S")
         self.saved = None
@@ -183,6 +229,10 @@ class Recorder:
         """A player took over a hero, or handed it back to a bot, as of the tick about to be played."""
         self.control.append([self.world.tick, hero_id, mode])
         self.last.pop(hero_id, None)    # whatever they press first is recorded, even if it repeats
+
+    def note_choice(self, hero_id, slot, ability):
+        """A player changed which option a slot uses, as of the tick about to be played."""
+        self.choices.append([self.world.tick, hero_id, slot, ability])
 
     def note_input(self, hero_id, packed):
         if packed != self.last.get(hero_id):
@@ -204,7 +254,7 @@ class Recorder:
         header = {
             "format": "heroshooter-replay", "version": VERSION,
             "build": Path(self.pack.build_path).name, "seed": self.seed,
-            "players": players, "control": self.control,
+            "buttons": BUTTON_BITS, "players": players, "control": self.control, "choices": self.choices,
             "map": self.pack.map.get("id"), "fingerprint": fingerprint(self.pack),
             "ticks": world.tick, "tick_rate": int(round(1.0 / world.dt)), "recorded": self.started,
             "scores": match["scores"], "winner": match.get("winner"), "finished": match["phase"] == "over",
@@ -237,19 +287,21 @@ def seats(world):
 
 
 def save_seat_replay(path, *, build, fingerprint, seed, teams, inputs, ticks, tick_rate, checks, final,
-                     scores, winner, finished, map_id, follow=None, note=None):
-    """Write a version 3 replay: a match in which every listed seat was played
+                     scores, winner, finished, map_id, follow=None, note=None, choices=None):
+    """Write a seat replay: a match in which every listed seat was played
     from outside from the first tick.
 
     teams: {team: [hero ids]} as the match was created. inputs: {seat: {tick:
     packed input}}, each record being the input in force from that tick on.
-    follow: the seat a view should open on. Returns the path.
+    follow: the seat a view should open on. choices: [[tick, seat, slot,
+    ability], ...] for every change of a slot's option. Returns the path.
     """
     players = sorted(inputs)
     header = {
         "format": "heroshooter-replay", "version": SEAT_VERSION,
         "build": Path(build).name, "seed": seed, "teams": teams,
-        "players": players, "control": [[0, seat, "human"] for seat in players],
+        "buttons": BUTTON_BITS, "players": players, "control": [[0, seat, "human"] for seat in players],
+        "choices": list(choices or []),
         "follow": follow, "note": note,
         "map": map_id, "fingerprint": fingerprint,
         "ticks": ticks, "tick_rate": tick_rate, "recorded": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -283,23 +335,34 @@ class Replay:
         except (zlib.error, ValueError) as exc:
             raise ReplayError(f"{path} is damaged: {exc}")
         h = self.header
-        if h.get("version") == 1:                   # one player, in control from the first tick
+        version = h.get("version")
+        if version not in OLD_VERSIONS + (VERSION, SEAT_VERSION):
+            raise ReplayError(f"{path} is replay version {version}; this program reads up to {SEAT_VERSION}")
+        if version == 1:                            # one player, in control from the first tick
             h["players"] = [h["player"]] if h.get("player") else []
             h["control"] = [[0, p, "human"] for p in h["players"]]
-        elif h.get("version") not in (VERSION, SEAT_VERSION):
-            raise ReplayError(f"{path} is replay version {h.get('version')}; this program reads up to {SEAT_VERSION}")
-        self.by_seat = h.get("version") == SEAT_VERSION
+        self.by_seat = version in (OLD_SEAT_VERSION, SEAT_VERSION)
+        wide = version not in OLD_VERSIONS          # two bytes of buttons, named in the header
+        names = h.get("buttons") if wide else list(OLD_BUTTONS)
+        if not isinstance(names, list) or len(names) > 16:
+            raise ReplayError(f"{path} is damaged: it does not say what its buttons are")
+        self.buttons = names                        # what each bit meant in the file
+        self.unknown_buttons = set()                # pressed in the file, unknown to this program
         self.players = list(h.get("players") or [])
         self.inputs = {}                            # hero id (or seat) -> {tick: packed input}
         self.control = {}                           # tick -> [(hero id (or seat), "human" or "bot")]
         try:
             at = 0
             for hero_id in self.players:
-                self.inputs[hero_id], at = decode_inputs(records, at)
+                self.inputs[hero_id], at = decode_inputs(records, at, wide)
+                self.unknown_buttons |= remap_buttons(self.inputs[hero_id], names)
         except struct.error as exc:
             raise ReplayError(f"{path} is damaged: {exc}")
         for tick, hero_id, mode in h.get("control") or []:
             self.control.setdefault(tick, []).append((hero_id, mode))
+        self.choices = {}                           # tick -> [(hero id (or seat), slot, ability)]
+        for tick, hero_id, slot, ability in h.get("choices") or []:
+            self.choices.setdefault(tick, []).append((hero_id, slot, ability))
         self.checks = {tick: value for tick, value in self.header.get("checks", [])}
         self.ticks = int(self.header["ticks"])
         self.size = len(raw)
@@ -344,8 +407,8 @@ class Replay:
 
     def heroes(self, world):
         """The entity behind each name this replay uses for a player: by seat
-        for version 3, by hero id before that."""
-        return seats(world) if self.by_seat else {h.def_key: h for h in world.heroes()}
+        or by hero id, whichever the file uses."""
+        return seats(world) if self.by_seat else {h.state.get("base_def", h.def_key): h for h in world.heroes()}
 
     def followed(self, world):
         """The hero a view should open on: the entity id, or None."""
@@ -361,6 +424,10 @@ class Replay:
         for hero_id, mode in self.control.get(tick, ()):
             if hero_id in heroes:
                 take_control(heroes[hero_id], mode)
+        for hero_id, slot, ability in self.choices.get(tick, ()):
+            if hero_id in heroes:
+                from .stdlib.abilities import choose
+                choose(world, heroes[hero_id], slot, ability)
         for hero_id, stream in self.inputs.items():
             packed = stream.get(tick)
             if packed is not None and hero_id in heroes:

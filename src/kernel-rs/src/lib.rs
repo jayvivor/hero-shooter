@@ -11,9 +11,11 @@
 //! - extras: `stats`, `replay` (playback), `trace`
 pub mod abilities;
 pub mod bots;
+pub mod conditions;
 pub mod contracts;
 pub mod defs;
 pub mod effects;
+pub mod forms;
 pub mod loader;
 pub mod nav;
 pub mod physics;
@@ -79,6 +81,18 @@ pub fn create_world(pack: Arc<Pack>, seed: i64, player: Option<&str>) -> Result<
                 eye_height: hdef.eye_height,
                 grounded: false,
                 movement: hdef.movement.clone(),
+                base_def: def,
+                form: None,
+                loadout: abilities::init_loadout(hdef),
+                driven_by: None,
+                driving: None,
+                true_team: None,
+                turn_rate: 0.0,
+                parry_seen: (0, Vec::new()),
+                air_jumps: 0,
+                jump_held: false,
+                at_wall: None,
+                stood_y: None,
             };
             let id = world.spawn(Kind::Hero, |e| {
                 e.name = defs::name(&hdef.name);
@@ -90,6 +104,7 @@ pub fn create_world(pack: Arc<Pack>, seed: i64, player: Option<&str>) -> Result<
                 e.res = ruleset::init_resources(&pack.rules, &hdef.resources);
                 e.hero = Some(Box::new(state));
             });
+            forms::init_hero(&mut world, id);
             if is_player {
                 player_hero = Some(id);
             }

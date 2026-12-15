@@ -15,7 +15,22 @@ use crate::ruleset;
 use crate::vecm::{self, hypot, pymax, pymin, V3, PI};
 use crate::world::{Controller, Entity, Phase, World};
 
-const SLOT_ORDER: [Slot; 6] = [Slot::Ultimate, Slot::Ability2, Slot::Ability1, Slot::Secondary, Slot::Primary, Slot::Reload];
+const SLOT_ORDER: [Slot; 14] = [
+    Slot::Ultimate,
+    Slot::Ability8,
+    Slot::Ability7,
+    Slot::Ability6,
+    Slot::Ability5,
+    Slot::Ability4,
+    Slot::Ability3,
+    Slot::Ability2,
+    Slot::Ability1,
+    Slot::Secondary,
+    Slot::Melee,
+    Slot::Primary,
+    Slot::Interact,
+    Slot::Reload,
+];
 const DEFENSIVE: [&str; 5] = ["damage_resist", "regenerating", "unstoppable", "rooted", "invulnerable"];
 /// Radians of random aim error, re-rolled a few times a second.
 const AIM_ERROR: f64 = 0.035;
@@ -38,7 +53,7 @@ pub struct BotState {
     pub feet: bool,
     pub lob: Option<(f64, f64)>,
     pub aim_off: (f64, f64),
-    pub hold: u8,
+    pub hold: u16,
     pub tap: Vec<(Slot, i32)>,
     pub jump: i32,
     pub mode: Mode,
@@ -96,6 +111,8 @@ pub struct Profile {
     pub near: f64,
     pub far: f64,
     pub min: i64,
+    /// A charged ability: how long a bot holds it before letting go, in seconds.
+    pub draw: Option<f64>,
 }
 
 fn status_of(e: &EffectDef) -> Option<&str> {
@@ -108,8 +125,14 @@ fn status_of(e: &EffectDef) -> Option<&str> {
 /// (helps, harms): what an entity does to the people it touches.
 pub fn entity_tone(hdef: &HeroDef, edef: &EntityDef, depth: usize) -> (bool, bool) {
     let mut lists = edef.hits.all();
-    for fx in [&edef.on_enter, &edef.while_inside, &edef.on_tick].into_iter().flatten() {
+    for rule in &edef.on_enter {
+        lists.extend(rule.effects.iter());
+    }
+    for fx in [&edef.while_inside, &edef.on_tick].into_iter().flatten() {
         lists.extend(fx.effects.iter());
+    }
+    if let Some((_, strike)) = edef.behaviour.as_ref().and_then(|b| b.strike.as_ref()) {
+        lists.extend(strike.iter()); // something that goes and hits people
     }
     let mut helps = is_helpful(lists.iter().copied());
     let mut harms = lists.iter().any(|e| matches!(e.kind, EffectKind::Damage | EffectKind::Move))
@@ -165,8 +188,21 @@ fn classify(hdef: &HeroDef, index: usize, ab: &AbilityDef) -> Profile {
         near: 0.0,
         far: 0.0,
         min: if slot == Slot::Ultimate { 2 } else { 1 },
+        // held to draw: a bot holds it for most of the draw
+        draw: ab.charge.as_ref().map(|c| c.max * 0.7),
     };
-    let steps = &ab.steps;
+    let nothing = [Step::Wait(0.0)];
+    let mut steps: &[Step] = &ab.steps;
+    // judge an ability that starts with a choice by its first branch
+    while let Some(Step::If { do_, else_, .. }) = steps.first() {
+        steps = if !do_.is_empty() {
+            do_
+        } else if !else_.is_empty() {
+            else_
+        } else {
+            &nothing
+        };
+    }
     match &steps[0] {
         Step::SelfFx(effects) => {
             let moves: Vec<&MoveDef> = effects
@@ -205,6 +241,19 @@ fn classify(hdef: &HeroDef, index: usize, ab: &AbilityDef) -> Profile {
                 p.cone = 0.15;
                 p.heal = heals(body.hits.all());
             }
+        }
+        Step::Cone(body) => {
+            let (enemies, allies) = (body.affects & ENEMIES != 0, body.affects & ALLIES != 0);
+            p.kind = if enemies && allies {
+                Use::EitherAim
+            } else if enemies {
+                Use::EnemyAim
+            } else {
+                Use::AllyAim
+            };
+            p.range = body.range * 0.9;
+            p.cone = 0.25;
+            p.heal = heals(body.hits.all());
         }
         Step::Swing(body) => {
             let at = body.at.unwrap_or([0.0, 1.0, 1.0]);
@@ -369,7 +418,15 @@ fn decide(world: &mut World, id: u32, interval: f64) {
         let (profs, pref) = &profiles[hs.def];
         let pref = *pref;
         let eye = hero.eye();
-        let enemies: Vec<&Entity> = w.heroes().filter(|h| h.team != hero.team && h.h().alive).collect();
+        let mut enemies: Vec<&Entity> = w.heroes().filter(|h| h.team != hero.team && h.h().alive).collect();
+        if ruleset::has_status(hero, "blinded") {
+            enemies.clear(); // sees nobody
+        } else {
+            let hidden = ruleset::hidden_from(w, hero.team);
+            if !hidden.is_empty() {
+                enemies.retain(|h| !hidden.contains(&h.id));
+            }
+        }
         let allies: Vec<&Entity> = w.heroes().filter(|h| h.team == hero.team && h.id != id && h.h().alive).collect();
         let revealed = w.m.revealed(hero.team);
         let sees = |h: &Entity| w.los(eye, chest(h));
@@ -466,10 +523,14 @@ fn decide(world: &mut World, id: u32, interval: f64) {
 
         let mut aim: Option<&Entity> = None;
         let (mut feet, mut lob) = (false, None);
-        let mut hold = 0u8;
+        let mut hold = 0u16;
         let mut pressed = false;
         let busy = hs.seq.is_some();
+        let hdef = &pack.heroes[hs.def];
         for p in profs {
+            if !crate::abilities::in_use(hs, hdef, p.ability) {
+                continue; // not in this form, or not the option chosen for its slot
+            }
             if hs.ab[p.ability].cd > 0.05 {
                 continue;
             }
@@ -498,9 +559,13 @@ fn decide(world: &mut World, id: u32, interval: f64) {
             if p.hold {
                 hold |= p.slot.bit();
             } else if !pressed && !busy {
+                let ticks = match p.draw {
+                    Some(draw) => 3.max((draw / w.dt) as i32),
+                    None => 3,
+                };
                 match st.tap.iter_mut().find(|(s, _)| *s == p.slot) {
-                    Some(t) => t.1 = 3,
-                    None => st.tap.push((p.slot, 3)),
+                    Some(t) => t.1 = ticks,
+                    None => st.tap.push((p.slot, ticks)),
                 }
                 pressed = true;
             }

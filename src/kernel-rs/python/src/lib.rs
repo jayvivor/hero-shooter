@@ -22,13 +22,12 @@ use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
-use heroshooter::defs::{Pack as KPack, Slot, Trigger};
+use heroshooter::defs::{Pack as KPack, Slot, Trigger, BUTTONS};
 use heroshooter::loader::{load_build_with, LoadOptions};
 use heroshooter::stats::Stats;
 use heroshooter::vecm::V3;
 use heroshooter::world::{Controller, Entity, Event, Kind, Phase, Snapshot as KSnapshot, World};
 
-const BUTTONS: [Slot; 7] = [Slot::Primary, Slot::Secondary, Slot::Ability1, Slot::Ability2, Slot::Ultimate, Slot::Reload, Slot::Jump];
 const COOLDOWN_SLOTS: [Slot; 6] = [Slot::Primary, Slot::Secondary, Slot::Ability1, Slot::Ability2, Slot::Ultimate, Slot::Reload];
 const FIXED_COLUMNS: [&str; 15] =
     ["team", "hero", "alive", "x", "y", "z", "vx", "vy", "vz", "yaw", "pitch", "grounded", "busy", "respawn_in", "player"];
@@ -51,15 +50,15 @@ fn teams_from(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<String>)>> {
 }
 
 /// A button mask from an int or from names like ["primary", "jump"].
-fn buttons_from(obj: &Bound<'_, PyAny>) -> PyResult<u8> {
+fn buttons_from(obj: &Bound<'_, PyAny>) -> PyResult<u16> {
     if let Ok(mask) = obj.extract::<i64>() {
-        if !(0..128).contains(&mask) {
-            return Err(value_error("a button mask must be between 0 and 127"));
+        if !(0..65536).contains(&mask) {
+            return Err(value_error("a button mask must be between 0 and 65535"));
         }
-        return Ok(mask as u8);
+        return Ok(mask as u16);
     }
     let names = obj.extract::<Vec<String>>().map_err(|_| value_error("buttons must be a mask (int) or a list of button names"))?;
-    let mut mask = 0u8;
+    let mut mask = 0u16;
     for n in names {
         match Slot::parse(&n).filter(|s| BUTTONS.contains(s)) {
             Some(slot) => mask |= slot.bit(),
@@ -213,11 +212,14 @@ impl Pack {
 
     /// Every hero loaded, whether or not it is on a team: id, name, role, abilities.
     /// A hero's position in this list is the `hero` column of `Match.observe()`.
+    /// (A hero's forms are not heroes of their own here; `forms` names them.)
     #[getter]
     fn heroes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
-        for h in &self.inner.heroes {
+        for h in self.inner.heroes.iter().filter(|h| h.form.is_none()) {
             let d = PyDict::new(py);
+            let forms: Vec<&str> = h.form_ids.iter().map(|(name, _)| &**name).collect();
+            d.set_item("forms", forms)?;
             d.set_item("id", &h.id)?;
             d.set_item("name", &h.name)?;
             d.set_item("role", &h.role)?;
@@ -245,6 +247,7 @@ impl Pack {
                     },
                 )?;
                 a.set_item("cooldown", ab.cooldown)?;
+                a.set_item("option", ab.option)?;
                 let cost = PyDict::new(py);
                 for (n, amount) in &ab.cost {
                     cost.set_item(&**n, *amount)?;
@@ -262,7 +265,7 @@ impl Pack {
     #[getter]
     fn roles<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        for h in &self.inner.heroes {
+        for h in self.inner.heroes.iter().filter(|h| h.form.is_none()) {
             match d.get_item(&h.role)? {
                 Some(list) => list.cast::<PyList>()?.append(&h.id)?,
                 None => d.set_item(&h.role, vec![h.id.as_str()])?,
@@ -287,7 +290,8 @@ impl Pack {
 
     fn __repr__(&self) -> String {
         let teams: Vec<String> = self.inner.teams.iter().map(|(t, m)| format!("{t}: {}", m.len())).collect();
-        format!("<hskernel.Pack {} map={} heroes={} teams=({})>", self.inner.build_name, self.inner.map.id, self.inner.heroes.len(), teams.join(", "))
+        let heroes = self.inner.heroes.iter().filter(|h| h.form.is_none()).count();
+        format!("<hskernel.Pack {} map={} heroes={} teams=({})>", self.inner.build_name, self.inner.map.id, heroes, teams.join(", "))
     }
 }
 
@@ -360,7 +364,7 @@ impl Match {
         let respawn = self.world.m.respawns.iter().find(|r| r.0 == e.id).map(|r| r.1).unwrap_or(0.0);
         out.extend_from_slice(&[
             e.team.unwrap_or(0) as f64,
-            h.def as f64,
+            h.base_def as f64,
             h.alive as u8 as f64,
             e.pos[0],
             e.pos[1],
@@ -382,7 +386,9 @@ impl Match {
             }
         }
         for slot in COOLDOWN_SLOTS {
-            let cd = hdef.abilities.iter().zip(&h.ab).filter(|(ab, _)| ab.slot == slot).map(|(_, a)| a.cd).fold(0.0, f64::max);
+            let cd = hdef.abilities.iter().zip(&h.ab).enumerate()
+                .filter(|(i, (ab, _))| ab.slot == slot && heroshooter::abilities::in_use(h, hdef, *i))
+                .map(|(_, (_, a))| a.cd).fold(0.0, f64::max);
             out.push(cd);
         }
         for (name, _) in &self.pack.rules.statuses {
@@ -498,6 +504,24 @@ impl Match {
                 d.set_item("helpful", *helpful)?;
                 d.set_item("ability", ability.as_deref())?;
             }
+            Event::Parried { hero, attacker } => {
+                self.put_id(&d, "hero", *hero)?;
+                self.put_id(&d, "attacker", *attacker)?;
+            }
+            Event::MarkLost { hero, target, reason } => {
+                self.put_id(&d, "hero", *hero)?;
+                self.put_id(&d, "target", *target)?;
+                d.set_item("reason", *reason)?;
+            }
+            Event::FormChanged { hero, form } | Event::FormBroken { hero, form } => {
+                self.put_id(&d, "hero", *hero)?;
+                d.set_item("form", &**form)?;
+            }
+            Event::LoadoutChanged { hero, slot, ability } => {
+                self.put_id(&d, "hero", *hero)?;
+                d.set_item("slot", slot.text())?;
+                d.set_item("ability", &**ability)?;
+            }
         }
         Ok(d)
     }
@@ -560,7 +584,7 @@ impl Match {
         let out = PyList::empty(py);
         for (i, id) in self.ids.iter().enumerate() {
             let e = &self.world.entities[id];
-            let hdef = &self.pack.heroes[e.h().def];
+            let hdef = &self.pack.heroes[e.h().base_def];
             let d = PyDict::new(py);
             d.set_item("number", i)?;
             d.set_item("entity", *id)?;
@@ -731,8 +755,8 @@ impl Match {
         }
         for (i, id) in self.ids.iter().enumerate() {
             let r = &values[i * 5..i * 5 + 5];
-            if !(0.0..128.0).contains(&r[4]) || r[4].fract() != 0.0 {
-                return Err(value_error(format!("row {i}: the button mask must be a whole number from 0 to 127, got {}", r[4])));
+            if !(0.0..65536.0).contains(&r[4]) || r[4].fract() != 0.0 {
+                return Err(value_error(format!("row {i}: the button mask must be a whole number from 0 to 65535, got {}", r[4])));
             }
             let h = self.world.ent_mut(*id).unwrap().h_mut();
             if h.controller != Controller::Human {
@@ -742,9 +766,18 @@ impl Match {
             h.input.move_z = r[1];
             h.input.yaw = r[2];
             h.input.pitch = r[3];
-            h.input.buttons = r[4] as u8;
+            h.input.buttons = r[4] as u16;
         }
         Ok(())
+    }
+
+    /// Where a hero has several abilities that are options for one slot (a
+    /// wizard's spells): use this one. Allowed when the hero file's `loadout`
+    /// rule says so; returns whether it changed.
+    fn choose(&mut self, hero: usize, slot: &str, ability: &str) -> PyResult<bool> {
+        let id = self.id(hero)?;
+        let slot = Slot::parse(slot).ok_or_else(|| value_error(format!("unknown slot {slot:?}")))?;
+        Ok(heroshooter::abilities::choose(&mut self.world, id, slot, ability))
     }
 
     // --------------------------------------------------------- reading
@@ -768,7 +801,8 @@ impl Match {
         let d = PyDict::new(py);
         d.set_item("number", hero)?;
         d.set_item("entity", e.id)?;
-        d.set_item("hero", &hdef.id)?;
+        d.set_item("hero", &self.pack.heroes[h.base_def].id)?;
+        d.set_item("form", hdef.form.as_deref())?;
         d.set_item("name", &hdef.name)?;
         d.set_item("role", &hdef.role)?;
         d.set_item("team", self.team_name(e.team))?;
@@ -794,10 +828,15 @@ impl Match {
         }
         d.set_item("statuses", statuses)?;
         let cds = PyDict::new(py);
-        for (ab, a) in hdef.abilities.iter().zip(&h.ab) {
+        let using = PyList::empty(py);
+        for (i, (ab, a)) in hdef.abilities.iter().zip(&h.ab).enumerate() {
             cds.set_item(&*ab.key, a.cd)?;
+            if heroshooter::abilities::in_use(h, hdef, i) {
+                using.append(&*ab.key)?;
+            }
         }
         d.set_item("cooldowns", cds)?;
+        d.set_item("abilities", using)?;
         d.set_item("casting", h.seq.as_ref().map(|s| hdef.abilities[s.ability].key.to_string()))?;
         let inp = PyDict::new(py);
         inp.set_item("move_x", h.input.move_x)?;
@@ -993,7 +1032,7 @@ fn play<'py>(py: Python<'py>, pack: &Pack, seed: i64, seconds: Option<f64>) -> P
 
 /// The mask for a list of button names, for `Match.set_inputs`.
 #[pyfunction]
-fn button_mask(buttons: &Bound<'_, PyAny>) -> PyResult<u8> {
+fn button_mask(buttons: &Bound<'_, PyAny>) -> PyResult<u16> {
     buttons_from(buttons)
 }
 

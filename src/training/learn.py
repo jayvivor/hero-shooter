@@ -293,7 +293,7 @@ def describe_game(cfg):
         "slots": evolve.role_slots(shared, roster), "team_size": team_size, "lobby": lobby,
         "vectors": {"hero_vectors": np.broadcast_to(np.eye(heroes), (lobby, heroes, heroes)),
                     "thing_vectors": np.broadcast_to(np.eye(kinds), (lobby, kinds, kinds))},
-        "bits": (1 << np.arange(len(hs.BUTTONS))).astype(np.float64),
+        "bits": (1 << np.arange(len(evolve.BUTTONS))).astype(np.float64),
         "menus": menus_of(cfg),
         "replay_builds": None,
     }
@@ -1266,7 +1266,7 @@ def main():
         (folder / "network.json").write_text(json.dumps({
             "about": "state.pt and the files in frozen/ hold one network per player, in the order of `players`. Each is "
                      "a PyTorch state dict with the layers named in `layers`.",
-            "players": labels, "senses": senses, "actions": actions, "buttons": list(hs.BUTTONS),
+            "players": labels, "senses": senses, "actions": actions, "buttons": list(evolve.BUTTONS),
             "menus": dict(zip(MENUS, book["menus"])),
             "choices": "a seat's choices are one row: the option picked from each menu in `menus` (counted from 0), then "
                        "each button (1 pressed). A network gives a score to every option of every menu (the layers named "

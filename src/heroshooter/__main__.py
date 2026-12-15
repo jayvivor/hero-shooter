@@ -135,6 +135,9 @@ def _open_replay(args):
     if not build.exists():
         print(f"This replay was made with the build {replay.header.get('build')!r}, which is not in the builds folder.")
         return None, None
+    if replay.unknown_buttons:
+        print("note: this replay presses buttons this program does not have ("
+              + ", ".join(sorted(replay.unknown_buttons)) + "); those presses are left out.")
     pack = replay.load_pack(build)          # the build, with the replay's own teams if it carries any
     if not replay.matches(pack):
         print("The hero, ruleset, map or kernel files have changed since this replay was recorded,\n"

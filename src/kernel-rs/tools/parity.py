@@ -18,6 +18,18 @@ handing it back, and input arriving from outside. It records a match in
 Python with three made-up players who join and leave part-way through, saves
 it as an ordinary replay file, and has both kernels play that file back.
 
+Bots also never prepare a different spell, and seldom land everything a hero
+can do. For that:
+
+    python src/kernel-rs/tools/parity.py --build config/builds/dnd.yaml --map arena \
+        --cheap-ultimates --players --play wizard,druid,warlock,...
+
+`--play` has the named heroes played from the first tick by made-up players
+who turn toward the nearest enemy, press all sixteen buttons and keep changing
+which option each slot uses; `--cheap-ultimates` makes every ultimate nearly
+free. The run lists the forms, statuses and deployables that came up. `--all`
+does this for the dnd build with every hero played.
+
 Run it from the project folder (the one holding `heroshooter` and `packs`).
 Build the Rust kernel first:  cargo build --release --manifest-path src/kernel-rs/Cargo.toml
 """
@@ -33,11 +45,12 @@ SRC = HERE.parents[1]
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(SRC))
 
+from heroshooter.kernel.vec import yaw_pitch_to  # noqa: E402
 from heroshooter.packs import create_world, load_build  # noqa: E402
 from heroshooter.replay import Recorder, Replay, apply_packed, pack_input, take_control  # noqa: E402
 
 KERNEL = HERE.parent / "target" / "release" / "heroshooter-kernel"
-BUTTONS = ["primary", "secondary", "ability_1", "ability_2", "ultimate", "reload", "jump"]
+from heroshooter.replay import BUTTON_BITS as BUTTONS          # noqa: E402  (all sixteen, in bit order)
 
 
 def bits(x):
@@ -74,7 +87,10 @@ def trace_tick(world):
             cds = ",".join(bits(st["ab"][n]["cd"]) for n in hdef_abilities)
             mask = sum(1 << i for i, b in enumerate(BUTTONS) if b in e.input["buttons"])
             aim = st["bot"]["aim"]
-            yield (f"H {e.id} p={v3(e.pos)} v={v3(e.vel)} yaw={bits(e.yaw)} pitch={bits(e.pitch)} "
+            form = st.get("form")
+            form = f"{form['name']}:{bits(form['time']) if form['time'] is not None else '-'}" if form else "-"
+            yield (f"H {e.id} def={e.def_key} team={e.team} form={form} drv={st.get('driven_by') or '-'} "
+                   f"p={v3(e.pos)} v={v3(e.vel)} yaw={bits(e.yaw)} pitch={bits(e.pitch)} "
                    f"g={int(bool(e.grounded))} alive={int(bool(st.get('alive', True)))} "
                    f"in={bits(e.input['yaw'])} {bits(e.input['pitch'])} {bits(e.input['move_x'])} {bits(e.input['move_z'])} "
                    f"b={mask} pools={pools} st={statuses} seq={seq} cd={cds} "
@@ -97,20 +113,48 @@ def python_trace(build, seed, seconds=None):
         yield from trace_tick(world)
 
 
-def record_players(build, seed, folder, max_ticks=3600):
-    """Play a match in Python with three made-up players and save it as a replay.
-    The first plays from the start and leaves; the others join part-way through."""
+def record_players(build, seed, folder, max_ticks=3600, play=None):
+    """Play a match in Python with made-up players and save it as a replay.
+    Normally three: the first plays from the start and leaves; the others join
+    part-way through. With `play` (hero ids), those heroes are played from the
+    start instead. A player whose hero has options for a slot (a wizard's
+    spells) keeps trying to change them, as a player with the menu open would."""
     import random
+    from heroshooter.stdlib.abilities import choose
     pack = load_build(build)
     world, _ = create_world(pack, seed=seed)
-    heroes = {h.def_key: h for h in world.heroes()}
+    heroes = {h.state["base_def"]: h for h in world.heroes()}
     recorder = Recorder(pack, seed, world)
     dice = random.Random(seed * 7919 + 1)          # the players' dice, not the game's
     ids = list(heroes)
     plan = {0: [(ids[0], "human")], 400: [(ids[7 % len(ids)], "human")],
             900: [(ids[0], "bot")], 1000: [(ids[3 % len(ids)], "human")]}
+    if play:
+        plan = {0: [(hid, "human") for hid in play]}
+    options = {}                                   # hero id -> [(slot, ability), ...] it could prepare
+    for hid in ids:
+        for name, ab in pack.heroes[hid]["abilities"].items():
+            if ab.get("option"):
+                options.setdefault(hid, []).append((ab["slot"], name))
     playing = {}                                   # hero id -> what that player is doing
     match = world.state["match"]
+    seen = {}                                      # what happened, by kind: shown so a reader can see what was covered
+    watch = ("form_changed", "form_broken", "parried", "mark_lost", "loadout_changed", "respawned", "defeated")
+
+    def count(w, ev):
+        if ev["name"] in ("form_changed", "form_broken"):
+            key = f"{ev['name']}:{ev['form']}"
+            seen[key] = seen.get(key, 0) + 1
+        elif ev["name"] in watch:
+            seen[ev["name"]] = seen.get(ev["name"], 0) + 1
+        elif ev["name"] == "effect_applied" and ev["type"] in ("kit", "custom") and not ev["blocked"]:
+            seen[ev["type"]] = seen.get(ev["type"], 0) + 1
+        elif ev["name"] == "effect_applied" and ev["type"] == "status" and not ev["blocked"] and ev["amount"] >= 0:
+            seen["status:" + str(ev["status"])] = seen.get("status:" + str(ev["status"]), 0) + 1
+        elif ev["name"] == "entity_spawned":
+            key = "made:" + str(w.entities[ev["id"]].name if ev["id"] in w.entities else "?")
+            seen[key] = seen.get(key, 0) + 1
+    world.listeners.append(count)
     while match["phase"] != "over" and world.tick < max_ticks:
         for hero_id, mode in plan.get(world.tick, ()):
             take_control(heroes[hero_id], mode)
@@ -120,10 +164,21 @@ def record_players(build, seed, folder, max_ticks=3600):
             else:
                 playing.pop(hero_id, None)
         for hero_id, p in playing.items():
+            if hero_id in options and dice.random() < 0.05:
+                slot, name = dice.choice(options[hero_id])
+                if choose(world, heroes[hero_id], slot, name):
+                    recorder.note_choice(hero_id, slot, name)
             if dice.random() < 0.08:
                 p["mx"], p["mz"] = dice.choice([-1.0, 0.0, 1.0, 0.37]), dice.choice([-1.0, 0.0, 1.0, 1.0, 0.61])
             p["yaw"] += dice.uniform(-0.09, 0.09)
             p["pitch"] = max(-1.2, min(1.2, p["pitch"] + dice.uniform(-0.03, 0.03)))
+            if play and dice.random() < 0.5:        # with `play`: often turn to the nearest enemy and walk at it,
+                me = heroes[hero_id]                # so that the teams meet and aimed abilities land on someone
+                others = [h for h in world.heroes() if h.team != me.team and h.state.get("alive", True)]
+                if others:
+                    near = min(others, key=lambda h: (h.pos[0] - me.pos[0]) ** 2 + (h.pos[2] - me.pos[2]) ** 2)
+                    p["yaw"], p["pitch"] = yaw_pitch_to(me.eye(), (near.pos[0], near.pos[1] + 1.0, near.pos[2]))
+                    p["mx"], p["mz"] = 0.0, 1.0
             if dice.random() < 0.15:
                 p["buttons"] = [b for b in BUTTONS if dice.random() < 0.3]
             packed = pack_input(p["mx"], p["mz"], p["yaw"], p["pitch"], p["buttons"])
@@ -131,13 +186,15 @@ def record_players(build, seed, folder, max_ticks=3600):
             recorder.note_input(hero_id, packed)
         world.step()
         recorder.after_step()
+    world.listeners.remove(count)
+    record_players.seen = seen
     return recorder.save(folder)
 
 
 def python_replay_trace(build, replay):
     pack = load_build(build)
     world, _ = create_world(pack, seed=replay.header["seed"])
-    heroes = {h.def_key: h for h in world.heroes()}
+    heroes = replay.heroes(world)
     yield from trace_tick(world)
     while world.tick < replay.ticks:
         replay.feed(world, heroes)
@@ -192,9 +249,9 @@ def compare(build, seed, seconds=None, replay_file=None):
     return tick, lines
 
 
-def compare_players(build, seed, tmp):
+def compare_players(build, seed, tmp, play=None):
     """Record a match with made-up players in Python, then have both kernels replay it."""
-    path = record_players(build, seed, Path(tmp) / f"replays_{Path(build).stem}_{seed}")
+    path = record_players(build, seed, Path(tmp) / f"replays_{Path(build).stem}_{seed}", play=play)
     replay = Replay(path)
     ticks, lines = compare(build, seed, replay_file=path)
     done = subprocess.run([str(KERNEL), "replay", str(path), "--build", str(build)], capture_output=True, text=True)
@@ -202,7 +259,18 @@ def compare_players(build, seed, tmp):
         print(f"  DIFFERENT: the Rust kernel's replay check failed:\n{done.stdout}{done.stderr}")
         raise SystemExit(1)
     changes = sum(len(v) for v in replay.inputs.values())
-    return ticks, lines, f"{len(replay.players)} players, {changes} input changes, {len(replay.checks) + 1} checksums"
+    seen = getattr(record_players, "seen", {})
+    groups = {}                     # what came up, so a reader can see what the match covered
+    for key, n in sorted(seen.items()):
+        kind, _, name = key.partition(":")
+        if name:
+            groups.setdefault({"form_changed": "forms", "form_broken": "forms broken", "status": "statuses",
+                               "made": "things made"}[kind], []).append(name)
+        else:
+            groups.setdefault("events", []).append(f"{n} {kind}")
+    covered = "".join(f"\n      {kind}: {', '.join(names)}" for kind, names in groups.items()) if play else ""
+    return ticks, lines, (f"{len(replay.players)} players, {changes} input changes, {len(replay.checks) + 1} checksums"
+                          + covered)
 
 
 def compare_map(build):
@@ -236,6 +304,22 @@ def variant(build, tmp, **changes):
     path = Path(tmp) / ("_".join(str(v) if not isinstance(v, dict) else "changed" for v in changes.values()) + "_" + Path(build).name)
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
+
+
+def cheap_ultimates(build, tmp, cost=150):
+    """A copy of a build in which every ultimate costs next to nothing, so that
+    a short round reaches every hero's ultimate (and every option for it)."""
+    import yaml
+    data = yaml.safe_load(Path(build).read_text(encoding="utf-8"))
+    packs = (Path(build).resolve().parent / data.get("packs", "../packs")).resolve()
+    tweaks = {}
+    for hid in {h for ids in data["teams"].values() for h in ids}:
+        hero = yaml.safe_load((packs / "heroes" / f"{hid}.yaml").read_text(encoding="utf-8"))
+        tweaks[hid] = {"resources.ult_charge.max": cost}
+        for name, ab in hero["abilities"].items():
+            if "ult_charge" in (ab.get("cost") or {}):
+                tweaks[hid][f"abilities.{name}.cost.ult_charge"] = cost
+    return variant(build, tmp, tweaks=tweaks)
 
 
 def short_rules(build, tmp, name, base, match):
@@ -273,6 +357,9 @@ def main():
     p.add_argument("--seconds", type=float, help="stop each round after this many seconds of game time")
     p.add_argument("--map", help="play on this map instead of the build's own")
     p.add_argument("--players", action="store_true", help="record a match with made-up players and replay it in both")
+    p.add_argument("--play", help="with --players: these heroes (comma-separated ids) are played from the start")
+    p.add_argument("--cheap-ultimates", action="store_true",
+                   help="make every ultimate nearly free, so a short round uses them all")
     p.add_argument("--all", action="store_true", help="both builds, both maps, a build with tweaks, and players")
     args = p.parse_args()
     if not KERNEL.exists():
@@ -300,8 +387,13 @@ def main():
             if hill is not None and flag is not None:
                 runs += [("king of the hill into overtime, sudden death and the hard limit", hill),
                          ("capture the flag with a flag that goes home quickly", flag)]
+            # the dnd build: forms, options, seekers, flight and the rest. Bots alone do not reach
+            # all of it, so it is also played by twelve made-up players with every ultimate cheap.
+            dnd = ROOT / "config" / "builds" / "dnd.yaml"
+            runs.append(("the dnd build", dnd))
         else:
             build = Path(args.build)
+            build = cheap_ultimates(build, tmp) if args.cheap_ultimates else build
             runs = [(build.name, variant(build, tmp, map=args.map) if args.map else build)]
         total = 0
         for label, build in runs:
@@ -313,11 +405,21 @@ def main():
                 total += ticks
                 print(f"  identical: {label}, seed {seed}: {ticks} ticks, {lines} lines of state")
         if args.players or args.all:
+            play = args.play.split(",") if args.play else None
             for label, build in runs[:4]:
                 for seed in args.seeds:
-                    ticks, lines, what = compare_players(build, seed, tmp)
+                    ticks, lines, what = compare_players(build, seed, tmp, play)
                     total += ticks
                     print(f"  identical: {label} with players, seed {seed}: {ticks} ticks, {lines} lines of state ({what})")
+        if args.all:
+            import yaml
+            cheap = variant(cheap_ultimates(dnd, tmp), tmp, map="arena")      # open ground, so the teams meet
+            everyone = [h for ids in yaml.safe_load(dnd.read_text(encoding="utf-8"))["teams"].values() for h in ids]
+            for seed in args.seeds:
+                ticks, lines, what = compare_players(cheap, seed, tmp, everyone)
+                total += ticks
+                print(f"  identical: the dnd build, every hero played, ultimates cheap, seed {seed}: "
+                      f"{ticks} ticks, {lines} lines of state ({what})")
     print(f"The Rust kernel matched the Python kernel on every tick ({total} ticks in all).")
     return 0
 

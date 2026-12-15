@@ -1,0 +1,213 @@
+# Warlock: poke DPS. One spell, Eldritch Blast, bent three ways by invocations.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: warlock
+name: Warlock
+role: dps
+tags: [poke]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 250}
+  ult_charge: {max: 2800, start: 0}
+
+body: {shape: capsule, height: 2.2, radius: 0.49, eye_height: 1.68, mass: 80}
+hit_shapes:
+  body: {shape: capsule, height: 1.29, radius: 0.49, at: [0, 0.65, 0]}
+  head: {shape: sphere, radius: 0.51, at: [0, 1.68, 0], tags: [critical]}
+
+movement: {walk_speed: 5.5, jump_height: 1.1, air_control: 0.3}
+
+model:
+  file: models/Mage.glb
+  parts: [Mage_Hat, 1H_Wand, Mage_Cape]
+  tint:
+    - {hue: 315, to: 275, width: 45, saturation: 1.4, value: 0.7}   # robe to deep violet
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+# An invocation is a form that changes only the next Eldritch Blast. Invoke steps through
+# them. Firing a changed blast goes back to the plain one and starts Invoke's cooldown.
+forms:
+  repelling: {name: Repelling Blast, color: [120, 160, 255]}
+  hastened: {name: Hastened Blast, color: [255, 220, 120]}
+  agonizing: {name: Agonizing Blast, color: [255, 90, 160]}
+
+abilities:
+  eldritch_blast:
+    name: Eldritch Blast
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 0.7
+    do:
+      - ray:
+          range: 60
+          falloff: {start: 25, end: 45, min: 0.65}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 70, tags: [force]}
+
+  blast_repelling:
+    name: Repelling Blast
+    form: repelling
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 0.7
+    do:
+      - ray:
+          range: 60
+          falloff: {start: 25, end: 45, min: 0.65}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 70, tags: [force]}
+            - move: {kind: push, direction: away, speed: 14, lift: 3}
+      - self:
+          - kit: {cooldown: {ability: invoke, set: 8}}
+          - kit: {form: base}
+
+  blast_hastened:
+    name: Hastened Blast
+    form: hastened
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 0.15                 # the next blast follows almost at once
+    do:
+      - ray:
+          range: 60
+          falloff: {start: 25, end: 45, min: 0.65}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 70, tags: [force]}
+      - self:
+          - kit: {cooldown: {ability: eldritch_blast, set: 0.15}}
+          - kit: {cooldown: {ability: invoke, set: 8}}
+          - kit: {form: base}
+
+  blast_agonizing:
+    name: Agonizing Blast
+    form: agonizing
+    slot: primary
+    trigger: hold
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 0.7
+    do:
+      - ray:
+          range: 60
+          falloff: {start: 25, end: 45, min: 0.65}
+          radius: 0.1
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 115, tags: [force]}
+      - self:
+          - kit: {cooldown: {ability: invoke, set: 8}}
+          - kit: {form: base}
+
+  invoke:
+    name: Invoke
+    slot: secondary
+    trigger: press
+    sound: reload
+    cooldown: 0.3                  # between steps; the real wait starts when a changed blast is fired
+    do:
+      - self:
+          - kit: {cycle: [repelling, hastened, agonizing]}
+
+  hellish_rebuke:
+    name: Hellish Rebuke
+    slot: ability_1
+    trigger: press
+    sound: buff
+    look: fire
+    animation: Block
+    cooldown: 10
+    do:
+      - self:
+          - status: {status: parrying, duration: 0.6}
+
+  # what the parry does: a ring of fire round whoever was turned aside
+  rebuke_flames:
+    name: Hellish Rebuke (flames)
+    slot: passive
+    look: fire
+    trigger: {event: parried, where: {hero: self}}
+    do:
+      - burst:
+          at: attacker
+          radius: 3.5
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 45, tags: [fire]}
+            - status: {status: burning, duration: 3, strength: 12}
+
+  gaseous_form:
+    name: Gaseous Form
+    slot: ability_2
+    trigger: press
+    sound: dash
+    animation: Spellcast_Raise
+    cooldown: 16
+    do:
+      - self:
+          - status: {status: invulnerable, duration: 2.5}
+          - status: {status: flying, duration: 2.5}
+          - status: {status: hasted, duration: 2.5, strength: 0.5}
+          - status: {status: pacified, duration: 2.5}      # a cloud of mist casts nothing
+
+  pact_blade:
+    name: Pact Blade
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  hunger_of_hadar:
+    name: Hunger of Hadar
+    slot: ultimate
+    trigger: press
+    sound: ult
+    look: dark
+    animation: Spellcast_Long
+    cost: {ult_charge: 2800}
+    do:
+      - deploy: {entity: hadar, at: ground_at_aim, range: 30}
+
+entities:
+  hadar:
+    motion: static
+    lifetime: 6
+    look: dark
+    color: [40, 20, 60]
+    sensor: {shape: sphere, radius: 7}
+    while_inside:
+      every: 0.5
+      affects: [enemies]
+      effects:
+        - damage: {amount: 30, tags: [cold]}
+        - status: {status: slowed, duration: 0.8, strength: 0.4}
+        - status: {status: blinded, duration: 0.8}

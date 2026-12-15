@@ -1,0 +1,153 @@
+# Ranger: denial tank. Marks one enemy, punishes it from range, and makes ground nobody wants to cross.
+# Model: KayKit Adventurers pack by Kay Lousberg (CC0).
+schema: hero/1
+id: ranger
+name: Ranger
+role: tank
+tags: [denial]
+
+tuned_for:
+  ruleset: dnd
+  health_range: [250, 650]
+
+resources:
+  health: {max: 550}
+  ult_charge: {max: 3000, start: 0}
+
+body: {shape: capsule, height: 2.4, radius: 0.6, eye_height: 1.82, mass: 130}
+hit_shapes:
+  body: {shape: capsule, height: 1.42, radius: 0.46, at: [0, 0.71, 0]}
+  head: {shape: sphere, radius: 0.52, at: [0, 1.82, 0], tags: [critical]}
+
+movement: {walk_speed: 5.6, jump_height: 1.1, air_control: 0.3}
+
+model:
+  file: models/Rogue.glb
+  parts: [2H_Crossbow, Rogue_Cape]
+  tint:
+    - {hue: 150, to: 95, width: 60, saturation: 1.2, value: 0.9}   # cloak to forest green
+  animations: {idle: Idle, run: Running_A, jump: Jump_Idle, defeat: Death_A}
+cameras: [third_person, first_person, top_down]
+
+abilities:
+  longbow:
+    name: Longbow
+    slot: primary
+    trigger: release
+    charge: {max: 0.7, min: 0.35, speed_min: 0.6}
+    sound: crossbow
+    animation: 2H_Ranged_Shoot
+    cooldown: 0.3
+    do:
+      - deploy: {entity: arrow, at: muzzle}
+
+  hunters_mark:
+    name: Hunter's Mark
+    slot: ability_1
+    trigger: press
+    sound: magic_shot
+    look: dark
+    animation: Spellcast_Shoot
+    cooldown: 25
+    do:
+      - ray:
+          range: 45
+          radius: 0.3
+          affects: [enemies]
+          on_hit:
+            - status: {status: marked, duration: 20, strength: 0.2}
+
+  # The mark's two rules are passives. It comes straight back if the marked hero is
+  # defeated, and it slips if the ranger hurts someone else while the marked hero is out of sight.
+  mark_returns:
+    name: Hunter's Mark (returns)
+    slot: passive
+    trigger: {event: mark_lost, where: {hero: self, reason: defeated}}
+    do:
+      - self:
+          - kit: {cooldown: {ability: hunters_mark, set: 0}}
+
+  mark_slips:
+    name: Hunter's Mark (slips)
+    slot: passive
+    trigger: {event: effect_applied, where: {instigator: self, type: damage}}
+    do:
+      - if:
+          when: {has_mark: true, target_is_mark: false, los_to_mark: false}
+          do:
+            - self:
+                - status: {status: marked, remove: true, to: mark}
+
+  spike_growth:
+    name: Spike Growth
+    slot: ability_2
+    trigger: press
+    sound: deploy
+    look: dust
+    animation: Spellcast_Raise
+    cooldown: 12
+    do:
+      - deploy: {entity: spikes, at: ground_at_aim, range: 25}
+
+  hunting_knife:
+    name: Hunting Knife
+    slot: melee
+    trigger: press
+    sound: swing_light
+    animation: 1H_Melee_Attack_Slice_Horizontal
+    cooldown: 0.7
+    do:
+      - swing:
+          shape: {shape: box, size: [1.6, 1.2, 1.6]}
+          at: [0, 1.2, 1.2]
+          active: 0.12
+          affects: [enemies]
+          on_hit:
+            - damage: {amount: 40, tags: [melee]}
+
+  conjure_volley:
+    name: Conjure Volley
+    slot: ultimate
+    trigger: press
+    sound: ult
+    animation: 2H_Ranged_Shoot
+    cost: {ult_charge: 3000}
+    do:
+      - deploy: {entity: volley, at: ground_at_aim, range: 35}
+
+entities:
+  arrow:
+    motion: ballistic
+    speed: 120
+    gravity_scale: 0.3
+    lifetime: 3
+    on_contact: destroy
+    body_shape: {shape: sphere, radius: 0.08}
+    attack_shape: {shape: sphere, radius: 0.15}
+    affects: [enemies]
+    on_hit:
+      - damage: {amount: 80, tags: [arrow]}
+
+  spikes:
+    motion: static
+    lifetime: 6
+    color: [110, 140, 60]
+    sensor: {shape: sphere, radius: 5}
+    while_inside:
+      every: 0.5
+      affects: [enemies]
+      effects:
+        - status: {status: slowed, duration: 0.7, strength: 0.3}
+        - damage: {amount: 12, tags: [bleed], when: {target_moving: true}}    # it only cuts those who move
+
+  volley:
+    motion: static
+    lifetime: 5
+    color: [200, 190, 150]
+    sensor: {shape: sphere, radius: 7}
+    while_inside:
+      every: 0.4
+      affects: [enemies]
+      effects:
+        - damage: {amount: 40, tags: [arrow]}
+        - status: {status: slowed, duration: 0.6, strength: 0.3}
