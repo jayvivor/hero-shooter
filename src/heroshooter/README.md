@@ -267,6 +267,42 @@ and every number are first drafts. `python -m heroshooter sim --build
 `--no-sound` starts silent and `--volume 0.5` turns it down. In top-down view the cursor aims. When watching, V switches between the
 overview and following a hero, and the left and right arrows change hero.
 
+## Tuning mode
+
+    python -m heroshooter godot --tune               (or tick "Tuning mode" on the view's front menu)
+    python -m heroshooter godot --tune --hero ram --build config/builds/dnd.yaml
+
+A tuning match changes its numbers while it runs, so you can feel a change
+without starting again. It is a scene: it is not recorded, and the bots keep
+playing around you. There are two ways to change it.
+
+**Save a file.** Edit any hero, ruleset, build, map or sound file in your
+editor and save. Within half a second the match carries on with the new
+numbers. A file with a mistake in it is reported in the view and ignored
+until it is fixed.
+
+**Move a slider.** F1 opens a panel with a slider for every number in those
+files: your hero first, then the ruleset ("Everyone"), the sounds, the other
+heroes and the build. The search box looks in every file at once (type
+`cooldown`). A value can also be typed, past the slider's ends if you like.
+While the panel is open the mouse is free and your hero stands still;
+**Pause** holds the whole round. Sliders never change your files. **Export**
+writes each changed file, whole and with its comments, to
+`config/tuned/<date and time>/`, laid out like the packs folder, with a
+`changes.txt` listing every number's old and new value. Copy the files over
+the originals to keep them, or hand the folder to someone else.
+
+Two numbers worth knowing: `movement.speed_scale` in the ruleset multiplies
+every hero's walking and flying speed, and `step.volume` in the sounds is
+how loud footsteps are.
+
+The match only starts over when it has to: when a saved file changes which
+abilities, deployables or resources a hero has, the heroes in the build, or
+the map. A pool that changes size keeps how full it was. A hero's size and
+model change from the next round (the panel has a Restart button).
+`python -m heroshooter serve --tune` runs a tuning server for a view started
+some other way; with `--lobby`, several people can tune the same match.
+
 ## What you edit
 
     config/builds/default.yaml               the build: ruleset, map, teams, your hero, tweaks
@@ -589,6 +625,7 @@ mid-round (there is a test for it).
     python tests/modes_test.py        the rules of Capture the Flag and King of the Hill
     python tests/rules_test.py        layered health, sleep and freeze, stealth, team-ups, riding
     python tests/bots_test.py         the bot state machine, hero files read, bot matches in every mode
+    python tests/tuning_test.py       tuning mode: sliders, saved files, restarts, export, and a view over the wire
     python tests/kernel_api_test.py   a match can be played but not changed; scenes; a scene from a replay
     python tests/seat_replay_test.py  seat replays: seats, own teams, the same hero on both sides
     python tests/replay_versions_test.py  files written by versions 1, 2 and 3 still read as they were written
@@ -596,7 +633,9 @@ mid-round (there is a test for it).
     python tests/view_smoke.py        draws every pygame screen without a window
 
 The Godot view has no automated test. It was run here against the kernel
-under software rendering, and its screens were checked by eye. (The dnd
+under software rendering, and its screens were checked by eye (the tuning
+panel too: opened, one slider moved by a test switch, the change shown; no
+person has dragged a slider). (The dnd
 additions were run without a screen only: no script errors through forms,
 blindness, a polymorph from both sides, veils, illusions and the Prepare
 menu, but nobody has looked at them.)
