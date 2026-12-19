@@ -28,6 +28,7 @@ var lobby_hint: Label
 var team_boxes := {}             # team -> VBoxContainer of hero buttons
 var teams_row: HBoxContainer
 var build_pick: OptionButton
+var tune_box: CheckBox
 var ready_button: Button
 var watch_button: Button
 var last_lobby: Dictionary = {}
@@ -44,6 +45,11 @@ func _ready() -> void:
 	add_child(menu_page)
 	add_child(lobby_page)
 	show_menu("")
+
+
+func tuning() -> bool:
+	## Is the "Tuning mode" box ticked? A game started from the menu is then a tuning game.
+	return tune_box != null and tune_box.button_pressed
 
 
 func player_name() -> String:
@@ -107,6 +113,11 @@ func _build_menu() -> Control:
 		build_pick.set_item_metadata(build_pick.item_count - 1, entry[0])
 	build_row.add_child(build_pick)
 	column.add_child(build_row)
+	tune_box = CheckBox.new()
+	tune_box.text = "Tuning mode: change the game's numbers while you play (not recorded)"
+	tune_box.add_theme_font_size_override("font_size", 16)
+	tune_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	column.add_child(tune_box)
 	column.add_child(_label("", 4))
 	var alone := _button("Play alone")
 	alone.pressed.connect(func(): play_alone.emit())

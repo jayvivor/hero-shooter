@@ -123,6 +123,7 @@ jobs:
           python tests/modes_test.py
           python tests/rules_test.py
           python tests/bots_test.py
+          python tests/tuning_test.py
           python tests/kernel_api_test.py
           python tests/seat_replay_test.py
           python tests/replay_versions_test.py

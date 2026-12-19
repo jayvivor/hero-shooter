@@ -38,6 +38,7 @@ collision:
 
 # Default numbers for the walker. A hero's own movement block overrides these.
 movement:
+  speed_scale: 1.0        # every hero's walking and flying speed, times this
   acceleration: 10
   friction: 8
   stop_speed: 2

@@ -422,6 +422,20 @@ class World:
         self.kernel.restore(snap)
         self._stale()
 
+    def retune(self, pack):
+        """Carry on this scene with the same build loaded again (the tuning
+        tool: see tuning.py). Only numbers may differ; raises ValueError saying
+        why when the match has to be started again instead."""
+        teams = {team: list(ids) for team, ids in pack.teams.items()}
+        loaded = module().load(str(pack.build_path), teams=teams)
+        self._do("retune", loaded)
+        pack._kernel_pack = (teams, loaded)
+        self.pack = pack
+        self.gravity = float((pack.ruleset_cfg.get("world") or {}).get("gravity", 18.0))
+        self.ruleset = Rules(self, pack.ruleset)
+        self.cache = {}
+        self._stale()
+
     def export_scene(self):
         """This moment, to start a scene from: create_world(pack, scene=world.export_scene())."""
         return self.kernel.export_scene()

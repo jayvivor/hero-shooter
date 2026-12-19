@@ -1099,6 +1099,18 @@ impl Match {
         self.scene
     }
 
+    /// Carry on this scene with another loading of the same build: the tuning
+    /// tool's way of changing numbers (speeds, damage, cooldowns, pool sizes)
+    /// without starting again. Only numbers may differ; if heroes, abilities,
+    /// deployables, resources or the map are not the same ones this raises
+    /// ValueError saying which, and the caller starts a new match instead.
+    fn retune(&mut self, pack: &Pack) -> PyResult<()> {
+        self.need_scene("retune")?;
+        heroshooter::tune::retune(&mut self.world, pack.inner.clone()).map_err(PyValueError::new_err)?;
+        self.pack = pack.inner.clone();
+        Ok(())
+    }
+
     /// This moment, to start a scene from: `Match(pack, scene=match.export_scene())`.
     /// Any match can be exported at any tick, a replay being played back included.
     fn export_scene(&self) -> Snapshot {

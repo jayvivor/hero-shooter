@@ -25,11 +25,15 @@ var _clock := 0.0
 var _listener: AudioListener3D
 
 
-func setup(list: Dictionary, pack_root: String) -> void:
-	for sound_name in list:
-		var entry: Dictionary = list[sound_name]
+var _files := {}                 # name -> the files its streams were loaded from
+
+
+func _load(sound_name: String, entry: Dictionary, pack_root: String) -> void:
+	## Read one sound's files, unless they are the ones already loaded, and take its settings.
+	var files: Array = entry.get("files", [])
+	if not sounds.has(sound_name) or _files.get(sound_name) != files:
 		var streams: Array = []
-		for f in entry.get("files", []):
+		for f in files:
 			var path := pack_root.path_join(str(f))
 			# prefer this machine's prepared copy (trimmed and levelled), whatever the server has
 			var baked := pack_root.path_join("sounds/baked").path_join(str(f).get_file().get_basename() + ".wav")
@@ -44,12 +48,33 @@ func setup(list: Dictionary, pack_root: String) -> void:
 				stream = AudioStreamOggVorbis.load_from_file(path)
 			if stream != null:
 				streams.append(stream)
-		if not streams.is_empty():
-			sounds[sound_name] = {
-				"streams": streams, "volume": float(entry.get("volume", 0.7)), "pitch": float(entry.get("pitch", 1.0)),
-				"vary": float(entry.get("vary", 0.0)), "gap": float(entry.get("gap", 0.04)),
-				"sustain": bool(entry.get("sustain", false)),
-			}
+		_files[sound_name] = files
+		if streams.is_empty():
+			sounds.erase(sound_name)
+			return
+		sounds[sound_name] = {"streams": streams}
+	var s: Dictionary = sounds[sound_name]
+	s["volume"] = float(entry.get("volume", 0.7))
+	s["pitch"] = float(entry.get("pitch", 1.0))
+	s["vary"] = float(entry.get("vary", 0.0))
+	s["gap"] = float(entry.get("gap", 0.04))
+	s["sustain"] = bool(entry.get("sustain", false))
+
+
+## Tuning: the sound list changed while playing. Volumes, pitches and gaps take
+## effect from the next time each sound starts; new files are read.
+func retune(list: Dictionary, pack_root: String) -> void:
+	for sound_name in list:
+		_load(str(sound_name), list[sound_name], pack_root)
+	for sound_name in sounds.keys():
+		if not list.has(sound_name):
+			sounds.erase(sound_name)
+	enabled = not sounds.is_empty()
+
+
+func setup(list: Dictionary, pack_root: String) -> void:
+	for sound_name in list:
+		_load(str(sound_name), list[sound_name], pack_root)
 	for i in FLAT_VOICES:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
