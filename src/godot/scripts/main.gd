@@ -22,6 +22,7 @@ const ThingsView := preload("res://scripts/things_view.gd")
 const GameAudio := preload("res://scripts/audio.gd")
 const Hud := preload("res://scripts/hud.gd")
 const Lobby := preload("res://scripts/lobby.gd")
+const TuningPanel := preload("res://scripts/tuning_panel.gd")
 
 @export var port := 47600              ## the port to host on, and the default when joining
 @export var python := ""               ## the Python program to start the server with ("" = try the usual names)
@@ -84,6 +85,10 @@ var replay_speed := 1.0
 var replay_paused := false
 var got_first_state := false
 var build_file := ""                   # which build to start (a file in config/builds/); "" means the menu's choice
+var tuning: TuningPanel                # the sliders, in tuning mode (F1)
+var tune_mode := false                 # `--tune`: a game this view starts is a tuning game
+var open_tuning := false               # a testing aid: show the panel as soon as there are sliders
+var tune_set := ""                     # a testing aid: "id=value", a slider to move once the panel opens
 
 # testing aids, set from the command line after `--`
 var shot_path := ""
@@ -107,6 +112,15 @@ func _ready() -> void:
 	add_child(layer)
 	hud = Hud.new()
 	layer.add_child(hud)
+	tuning = TuningPanel.new()
+	tuning.visible = false
+	layer.add_child(tuning)
+	tuning.tune.connect(func(id, value): _send({"type": "tune", "id": id, "value": value}))
+	tuning.reset.connect(func(id): _send({"type": "tune_reset"} if id == "" else {"type": "tune_reset", "id": id}))
+	tuning.export_asked.connect(func(): _send({"type": "tune_export"}))
+	tuning.pause_asked.connect(func(on): _send({"type": "tune_pause", "value": on}))
+	tuning.restart_asked.connect(func(): _send({"type": "tune_restart"}))
+	tuning.close_asked.connect(func(): _show_tuning(false))
 	menu = Lobby.new()
 	layer.add_child(menu)
 	menu.play_alone.connect(func(): _start_own_game(false))
@@ -228,6 +242,13 @@ func _read_args() -> void:
 				start_muted = true
 			"--lineup":
 				lineup = true
+			"--tune":
+				tune_mode = true
+			"--tune-panel":
+				open_tuning = true
+			"--tune-set":
+				tune_set = next
+				i += 1
 		i += 1
 
 
@@ -258,6 +279,8 @@ func _start_server() -> bool:
 			args.append_array(["--build", root.path_join("config").path_join("builds").path_join(build)])
 		if open_to_others:
 			args.append("--open")                  # accept views from other machines
+		if tune_mode or menu.tuning():
+			args.append("--tune")                  # a match that follows the pack files and the sliders
 		var pid := OS.create_process(exe, args)
 		if pid > 0:
 			server_pid = pid
@@ -361,6 +384,25 @@ func _on_message(msg: Dictionary) -> void:
 			_name_players()
 			if str(msg.get("note", "")) != "":
 				hud.add_feed(str(msg["note"]), Hud.GOLD)
+		"tunables":                                # tuning: the numbers there are sliders for
+			tuning.set_groups(msg.get("groups", []), int(msg.get("changed", 0)), bool(msg.get("paused", false)))
+			if open_tuning:
+				open_tuning = false
+				_show_tuning(true)
+				if tune_set.contains("="):
+					tuning.poke(tune_set.get_slice("=", 0), float(tune_set.get_slice("=", 1)))
+		"tune_note":                               # tuning: what the server did with a change
+			tuning.set_status(str(msg.get("text", "")), bool(msg.get("bad", false)))
+			tuning.set_changed(int(msg.get("changed", 0)))
+			if msg.has("paused"):
+				tuning.set_paused(bool(msg["paused"]))
+			if not tuning.visible or bool(msg.get("bad", false)):
+				hud.add_feed(str(msg.get("text", "")), Hud.BAD if bool(msg.get("bad", false)) else Hud.GOLD)
+		"sounds":                                  # tuning: the sound list changed
+			if audio != null:
+				audio.retune(msg.get("sounds", {}), pack_root)
+		"retuned":                                 # tuning: the pack's numbers changed under the round
+			_on_retuned(msg)
 
 
 # ------------------------------------------------------------------ lobby
@@ -387,6 +429,31 @@ func _name_players() -> void:
 		var who = players.get(str(id))
 		var base := str(hero_states[id]["name"]) if hero_states.has(id) else view.name_label.text
 		view.name_label.text = ("%s  (%s)" % [base, str(who)]) if who != null else base
+
+
+# ----------------------------------------------------------------- tuning
+func _show_tuning(on: bool) -> void:
+	## Open or close the sliders. While they are open the mouse is free and the hero stands still.
+	if on and not bool(hello.get("tuning", false)):
+		return
+	tuning.visible = on
+	if on:
+		_capture_mouse(false)
+	elif my_id >= 0:
+		_capture_mouse(mode != "top_down")
+
+
+func _on_retuned(msg: Dictionary) -> void:
+	## New numbers for the heroes already on screen. Each hero's description is
+	## changed in place, so whatever reads it as it goes (how fast a clip
+	## plays, where the eyes are) follows at once. A hero's size and model are
+	## set when it is made, and follow from the next round.
+	var fresh: Dictionary = msg.get("heroes", {})
+	for key in fresh:
+		if hello.get("heroes", {}).has(key):
+			(hello["heroes"][key] as Dictionary).merge(fresh[key], true)
+		elif hello.has("heroes"):
+			hello["heroes"][key] = fresh[key]
 
 
 # --------------------------------------------------------- a round begins
@@ -440,6 +507,10 @@ func _on_hello(msg: Dictionary) -> void:
 		audio.master = volume
 		audio.setup(msg.get("sounds", {}), pack_root)
 		audio.muted = start_muted
+	else:
+		audio.retune(msg.get("sounds", {}), pack_root)     # a new round may come with a changed sound list
+	if not bool(msg.get("tuning", false)):
+		tuning.visible = false
 	hud.hello = msg
 	hud.feed.clear()
 	hud.board = []
@@ -453,6 +524,10 @@ func _on_hello(msg: Dictionary) -> void:
 		_capture_mouse(false)
 	hud.banner = ""
 	hud.banner_sub = ""
+	if bool(msg.get("tuning", false)):
+		hud.add_feed("Tuning mode: F1 opens the sliders. Saved pack files are picked up as you play.", Hud.GOLD)
+		if tuning.visible:
+			_capture_mouse(false)
 
 
 func _on_state(msg: Dictionary) -> void:
@@ -700,6 +775,17 @@ func _capture_mouse(on: bool) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if on else Input.MOUSE_MODE_VISIBLE
 
 
+func _input(event: InputEvent) -> void:
+	## The tuning panel's own keys, read before its sliders and boxes can swallow them.
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.physical_keycode == KEY_F1 and bool(hello.get("tuning", false)):
+			_show_tuning(not tuning.visible)
+			get_viewport().set_input_as_handled()
+		elif event.physical_keycode == KEY_ESCAPE and tuning != null and tuning.visible:
+			_show_tuning(false)                        # Escape closes the panel before it would leave the game
+			get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and mouse_captured and my_id >= 0 and mode != "top_down":
 		yaw += event.relative.x * mouse_sensitivity
@@ -821,6 +907,9 @@ func _send_input() -> void:
 		mx = side * c - fwd * s
 		mz = side * s + fwd * c
 	var buttons: Array = []
+	if tuning.visible:                             # the keys and the mouse belong to the sliders for now
+		_send({"type": "input", "mx": 0.0, "mz": 0.0, "yaw": yaw, "pitch": pitch, "buttons": buttons})
+		return
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		buttons.append("primary")
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
