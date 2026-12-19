@@ -123,6 +123,7 @@ class Session:
         self.humans = {}                # hero id -> the name of the player controlling it
         self.tones = {}
         self._hello = None
+        self.sound_root = None          # where the sound list is read from, when not the pack's own folder (tuning)
         self.bots = None
         distinct = len(self.heroes) == len(self.world.heroes())
         if bots is None:
@@ -214,16 +215,6 @@ class Session:
                                   "hit_shapes": f.get("hit_shapes")}
                           for fname, f in (hdef.get("forms") or {}).items()},
             }
-        sounds = {}
-        baked = pack.root / "sounds" / "baked"
-        for name, entry in load_sound_list(pack.root).items():
-            files = []
-            for f in entry.get("files") or ():
-                wav = baked / (f.rsplit(".", 1)[0] + ".wav")
-                files.append(f"sounds/baked/{wav.name}" if wav.exists() else f"sounds/files/{f}")
-            sounds[name] = {"files": files, "volume": entry.get("volume", 0.7), "pitch": entry.get("pitch", 1.0),
-                            "vary": entry.get("vary", 0.0), "gap": entry.get("gap", 0.04),
-                            "sustain": bool(entry.get("sustain"))}
         cfg = world.ruleset.match_cfg
         return {
             "type": "hello", "protocol": PROTOCOL, "tick_rate": int(round(1.0 / world.dt)),
@@ -233,7 +224,7 @@ class Session:
                     # used by the view to keep its camera out of walls
                     "solids": [{"at": r3(s["at"]), "size": r3(s["size"]), "yaw": r3(s["yaw"]),
                                 "color": list(s["color"] or (128, 132, 142))} for s in m["solids"]]},
-            "heroes": heroes, "sounds": sounds,
+            "heroes": heroes, "sounds": self.sound_table(),
             "replay": None if self.replay is None else {
                 "player": self.replay.followed(self.world),
                 "seconds": round(self.replay.seconds, 1), "recorded": self.replay.header.get("recorded", "")},
@@ -242,6 +233,37 @@ class Session:
             "mode": cfg.get("mode", "team_deathmatch"),
             "teams": list(world.state["match"]["scores"]),
         }
+
+    def sound_table(self):
+        """The sound list as a view needs it: files, and how loud and how often each may play."""
+        pack = self.pack
+        sounds = {}
+        baked = pack.root / "sounds" / "baked"
+        for name, entry in load_sound_list(self.sound_root or pack.root).items():
+            files = []
+            for f in entry.get("files") or ():
+                wav = baked / (f.rsplit(".", 1)[0] + ".wav")
+                files.append(f"sounds/baked/{wav.name}" if wav.exists() else f"sounds/files/{f}")
+            sounds[name] = {"files": files, "volume": entry.get("volume", 0.7), "pitch": entry.get("pitch", 1.0),
+                            "vary": entry.get("vary", 0.0), "gap": entry.get("gap", 0.04),
+                            "sustain": bool(entry.get("sustain"))}
+        return sounds
+
+    def retune(self, pack):
+        """Carry on this round with the same build loaded again (tuning). Returns
+        None, or the reason the round has to be started again instead."""
+        try:
+            self.world.retune(pack)
+        except ValueError as exc:
+            return str(exc)
+        self.pack = pack
+        self._hello = None
+        self.tones = {}
+        for viewer in self.viewers.values():
+            viewer.audio = Audio(pack, sink=viewer.cues.append)
+        if self.bots is not None:
+            self.bots.repack(pack)
+        return None
 
     @staticmethod
     def _clip_speeds(hdef):
@@ -620,12 +642,17 @@ class Server:
 
     def __init__(self, pack, seed=1, player=None, host="127.0.0.1", port=DEFAULT_PORT,
                  exit_when_client_leaves=False, log=print, replay=None, record_to=None, start=0.0,
-                 lobby=False, min_players=1, lag_ms=0.0, scene=False, bots=None):
+                 lobby=False, min_players=1, lag_ms=0.0, scene=False, bots=None, tuner=None):
         """`record_to` is a folder: every round played is saved there as a replay.
         `replay` plays one back instead, from `start` seconds in. `lag_ms` holds
         every message back to imitate a slow connection (that much round trip).
         `scene`: every round is a scene, which can be changed by hand and so is
-        not recorded."""
+        not recorded. `tuner` (tuning.Tuner): tuning mode. The round is a scene
+        whose numbers follow the pack's files as they are saved and the
+        sliders in the view's tuning panel; `pack` is the tuner's loading."""
+        if tuner is not None:
+            scene, record_to, replay = True, None, None
+            bots = bots or "playbook"
         if scene and record_to is not None:
             raise ValueError("a scene cannot be recorded: leave out record_to, or scene")
         self.pack, self.seed, self.player, self.scene = pack, seed, player, bool(scene)
@@ -649,6 +676,13 @@ class Server:
         self.rounds = 0
         self.lobby_dirty = False
         self.fingerprint = fingerprint(pack)
+        self.tuner = tuner
+        self.paused = False             # tuning: the round is held still
+        self._tune_dirty = set()        # files changed since the pack was last loaded
+        self._tune_files = False        # ...and some of them were changed on disk, not by a slider
+        self._tune_at = 0.0             # when a slider last moved
+        self._tune_first = 0.0          # when the first change not yet loaded was made
+        self._tune_look = 0.0
 
     # ----------------------------------------------------------- sending
     def send(self, client, msg):
@@ -730,6 +764,8 @@ class Server:
         else:
             self.session = Session(self.pack, self.seed + self.rounds, record=self.record_to is not None,
                                    scene=self.scene, bots=self.bots)
+            if self.tuner is not None:
+                self.session.sound_root = self.tuner.sound_root
             for c in self.clients.values():
                 if c.claim:
                     self.session.set_control(c.claim, c.name)
@@ -743,7 +779,12 @@ class Server:
         """Bring one view into the round in progress."""
         viewer = self.session.add_viewer(client.id, client.claim if self.mode != "replay" else None)
         client.in_match = True
-        self.send(client, self.session.hello(viewer))
+        hello = self.session.hello(viewer)
+        if self.tuner is not None:
+            hello["tuning"] = True
+        self.send(client, hello)
+        if self.tuner is not None:
+            self.send_tunables(client)
 
     def end_round(self):
         """Back to the lobby (lobby mode), keeping everyone's hero but not their ready mark."""
@@ -778,6 +819,107 @@ class Server:
         """Tell everyone in the round who is playing whom, with a line for the kill feed."""
         if self.session is not None:
             self.broadcast({"type": "roster", "players": self.session.roster(), "note": note}, only_in_match=True)
+
+    # ------------------------------------------------------------- tuning
+    def send_tunables(self, client=None):
+        """Tell a view (or every view) what the tuning panel's sliders are."""
+        for c in ([client] if client is not None else list(self.clients.values())):
+            if c.in_match:
+                self.send(c, {"type": "tunables", "groups": self.tuner.tunables(self.pack, c.claim),
+                              "changed": len(self.tuner.changes), "paused": self.paused})
+
+    def tune_note(self, text, bad=False):
+        self.log(("tuning: " if not bad else "tuning problem: ") + text)
+        self.broadcast({"type": "tune_note", "text": text, "bad": bad, "changed": len(self.tuner.changes)},
+                       only_in_match=True)
+
+    def tune_message(self, client, msg):
+        """A request from a view's tuning panel."""
+        kind = msg.get("type")
+        tuner = self.tuner
+        if kind == "tune":
+            try:
+                key = tuner.set(msg.get("id"), float(msg.get("value")))
+            except (TypeError, ValueError):
+                key = None
+            if key is not None:
+                if not self._tune_dirty:
+                    self._tune_first = time.perf_counter()
+                self._tune_dirty.add(key)
+                self._tune_at = time.perf_counter()
+        elif kind == "tune_reset":
+            keys = tuner.reset(msg.get("id"))
+            if keys:
+                self._tune_dirty |= keys
+                self._tune_files = True         # the panel's sliders need to be told
+        elif kind == "tune_export":
+            try:
+                folder, lines = tuner.export()
+            except OSError as exc:
+                self.tune_note(f"could not export: {exc}", bad=True)
+                return
+            if folder is None:
+                self.tune_note("Nothing to export: no slider has been moved.")
+            else:
+                self.tune_note(f"Exported {sum(1 for l in lines if not l.startswith(' '))} file(s) to {folder}")
+        elif kind == "tune_restart":
+            if self.session is not None:
+                self.start_round()
+                self.tune_note("Round restarted.")
+        elif kind == "tune_pause":
+            self.paused = bool(msg.get("value", not self.paused))
+            self.broadcast({"type": "tune_note", "text": "Paused." if self.paused else "Running.", "bad": False,
+                            "changed": len(tuner.changes), "paused": self.paused}, only_in_match=True)
+
+    def tune_tick(self, now):
+        """Tuning: notice saved files, and load the pack again when something has changed."""
+        if now >= self._tune_look:
+            self._tune_look = now + 0.25
+            changed = self.tuner.poll()
+            if changed:
+                self._tune_dirty |= changed
+                self._tune_files = True
+        # loading a pack takes a tenth of a second, so a slider being dragged is not
+        # followed step by step: the change is taken when it rests, or twice a second
+        if self._tune_dirty and (now - self._tune_at >= 0.1 or now - self._tune_first >= 0.5):
+            self.apply_tuning()
+
+    def apply_tuning(self):
+        from ..packs import PackError
+        from ..tuning import SOUNDS
+        keys, from_files = self._tune_dirty, self._tune_files
+        self._tune_dirty, self._tune_files = set(), False
+        session = self.session
+        what = ", ".join(sorted(k.rsplit("/", 1)[-1] for k in keys))
+        if SOUNDS in keys and session is not None:
+            session._hello = None
+            try:
+                self.broadcast({"type": "sounds", "sounds": session.sound_table()}, only_in_match=True)
+            except Exception as exc:                    # a sound list that does not parse
+                self.tune_note(f"sounds.yaml was not applied: {exc}", bad=True)
+        if keys != {SOUNDS}:
+            try:
+                pack = self.tuner.load()
+            except PackError as exc:
+                first = (exc.problems[0] if getattr(exc, "problems", None) else str(exc)).strip()
+                more = len(getattr(exc, "problems", ())) - 1
+                self.tune_note(f"Not applied ({what}): {first}" + (f"  (+{more} more)" if more > 0 else ""), bad=True)
+                return
+            except Exception as exc:                    # anything else a half-edited file can do
+                self.tune_note(f"Not applied ({what}): {exc}", bad=True)
+                return
+            self.pack = pack
+            if session is not None:
+                reason = session.retune(pack)
+                if reason is not None:
+                    self.start_round()
+                    self.tune_note(f"Round restarted: {reason}.")
+                    return
+                self.broadcast({"type": "retuned", "heroes": session.hello(next(iter(session.viewers.values())))["heroes"]
+                                if session.viewers else {}}, only_in_match=True)
+        self.tune_note(f"Applied: {what}")
+        if from_files:                                  # a slider's own change needs no telling back
+            self.send_tunables()
 
     # ----------------------------------------------------------- arrivals
     def accept(self):
@@ -855,7 +997,9 @@ class Server:
     def handle(self, client, msg):
         kind = msg.get("type")
         session = self.session
-        if kind == "input":
+        if self.tuner is not None and isinstance(kind, str) and kind.startswith("tune"):
+            self.tune_message(client, msg)
+        elif kind == "input":
             if session is not None and client.in_match and client.claim:
                 session.apply_input(client.claim, msg)
         elif kind == "choose":
@@ -953,11 +1097,14 @@ class Server:
                 for client in [c for c in self.clients.values() if c.gone]:
                     self.remove(client)
                 self.maybe_start()
+                if self.tuner is not None:
+                    self.tune_tick(now)
                 session = self.session
                 dt = 1.0 / 60.0
                 if session is not None:
                     dt = session.world.dt
-                    held = self.mode == "replay" and (self.speed <= 0 or session.world.tick >= self.replay.ticks)
+                    held = self.paused or (self.mode == "replay"
+                                           and (self.speed <= 0 or session.world.tick >= self.replay.ticks))
                     if not held:
                         session.step()
                         if session.recorder is not None and session.world.state["match"]["phase"] == "over":
@@ -984,6 +1131,8 @@ class Server:
             return 0
         finally:
             self.save_replay()
+            if self.tuner is not None:
+                self.tuner.close()                   # the working copy; exports are kept
             for client in list(self.clients.values()):
                 try:
                     client.sock.close()

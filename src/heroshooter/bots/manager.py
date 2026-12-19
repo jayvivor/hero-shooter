@@ -82,6 +82,13 @@ class BotManager:
     def _subscribe(self, key, bot):
         self.watch.setdefault(key, {"bots": set(), "side": None})["bots"].add(bot.id)
 
+    def repack(self, pack):
+        """The same match, with its pack loaded again (tuning): read every kit afresh."""
+        self.pack = pack
+        self.kits.clear()
+        for bot in self.bots.values():
+            bot.dirty = True
+
     def release(self, hero_id):
         """Someone else (a player) plays this hero for now."""
         self.released.add(hero_id)

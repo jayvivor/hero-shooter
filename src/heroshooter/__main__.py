@@ -181,10 +181,20 @@ def _server(args, **more):
         if pack is None:
             return None
         return Server(pack, replay=replay, start=args.start, host=host, **more)
-    pack = _load(args)
+    tuner = None
+    if args.tune:                                    # tuning: the match is played from a working copy of the pack
+        from .tuning import Tuner
+        _load(args)                                  # first as it is on disk, so a broken pack is explained as usual
+        tuner = Tuner(args.build)
+        pack = tuner.load()
+        print("Tuning mode: save a hero, ruleset or sound file and the match takes the change at once.\n"
+              "In the view, F1 opens the sliders. Nothing is recorded, and sliders never change your files:\n"
+              "Export writes the changed ones to a folder beside your builds folder.")
+    else:
+        pack = _load(args)
     player = None if args.watch else (args.hero or pack.build.get("player"))
     return Server(pack, seed=args.seed, player=player, record_to=None if args.no_record else REPLAYS, host=host,
-                  lobby=args.lobby, min_players=args.min_players, lag_ms=args.lag, bots=args.bots, **more)
+                  lobby=args.lobby, min_players=args.min_players, lag_ms=args.lag, bots=args.bots, tuner=tuner, **more)
 
 
 def cmd_serve(args):
@@ -381,6 +391,9 @@ def main(argv=None):
         p.add_argument("--bots", choices=["playbook", "kernel"],
                        help="who plays the heroes no player has: the bot library's state machines "
                             "(playbook, the default) or the simple bot built into the kernel")
+        p.add_argument("--tune", action="store_true",
+                       help="tuning mode: the match follows your pack files as you save them, and the view "
+                            "gets a panel of sliders (F1). Not recorded")
         p.add_argument("--lag", type=float, default=0.0,
                        help="hold every message back to imitate a slow connection (round trip, in ms)")
         p.add_argument("--port", type=int, default=47600)
