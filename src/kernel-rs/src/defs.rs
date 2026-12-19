@@ -1547,6 +1547,8 @@ pub struct Rules {
     pub stop_speed: f64,
     pub step_height: f64,
     pub air_control: f64,
+    /// Every hero's walking and flying speed is multiplied by this (1: as the hero files say).
+    pub speed_scale: f64,
     pub resources: Vec<(String, ResRule)>,
     pub statuses: Vec<(String, StatusRule)>,
     pub critical_multiplier: f64,
@@ -1630,6 +1632,7 @@ impl Rules {
             stop_speed: get_num(mv, "stop_speed").unwrap_or(2.0),
             step_height: get_num(mv, "step_height").unwrap_or(0.4),
             air_control: get_num(mv, "air_control").unwrap_or(0.3),
+            speed_scale: get_num(mv, "speed_scale").unwrap_or(1.0),
             resources: entries(get(cfg, "resources"))
                 .into_iter()
                 .map(|(k, r)| {

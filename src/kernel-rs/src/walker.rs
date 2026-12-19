@@ -58,7 +58,7 @@ pub fn walker_system(world: &mut World) {
             alive.push(id);
             let [mut vx, mut vy, mut vz] = e.vel;
             let can_move = playing && ruleset::can_move(e, rules);
-            let speed_scale = ruleset::move_speed_scale(e);
+            let speed_scale = ruleset::move_speed_scale(e) * rules.speed_scale;
             let flying = ruleset::has_status(e, "flying");
             let (yaw, pitch, y) = (e.yaw, e.pitch, e.pos[1]);
             let h = e.h_mut();

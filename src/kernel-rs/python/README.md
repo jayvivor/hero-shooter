@@ -126,6 +126,7 @@ the old Python kernel's `world` object.
 | `apply_effects(source, target, effects)` | effects written as a hero file writes them, as YAML or JSON text |
 | `deploy(owner, spec)` | one of a hero's deployables; `spec` is a `deploy` step's body as text |
 | `defeat(target, by)`, `end_round(winner)`, `tick_mode(dt)`, `check_round_end()`, `settle()` | |
+| `retune(pack)` | carry on with the same build loaded again: its numbers change, the match does not start over. `ValueError` says why when it must (different heroes, abilities, deployables, resources or map). Tuning mode uses this |
 
 A scene is a match made with `Match(pack, scene=True)`. On any other match
 the scene tools raise `RuntimeError`: a match that can be recorded can only be

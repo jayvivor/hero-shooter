@@ -27,6 +27,7 @@ pub mod shapes;
 pub mod stats;
 pub mod things;
 pub mod trace;
+pub mod tune;
 pub mod vecm;
 pub mod walker;
 pub mod world;
